@@ -1,0 +1,195 @@
+"""TradingView ingress. TEST is always recorded. A local worker opts in to new trade signals."""
+import argparse
+import hmac
+import json
+import os
+import re
+import secrets
+import sqlite3
+import time
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import ProxyHandler, build_opener, urlopen
+
+import planb
+from signals import Journal, MAX_AGE, Signal, number
+
+STATE = Path(os.environ["LOCALAPPDATA"]) / "MT5ScreenTrader" / "receiver"
+PORT = 8765
+SYMBOL = "GOLD"
+# TradingView's official webhook sender list. Match the client IP appended by ngrok.
+SENDERS = {"52.89.214.238", "34.212.75.30", "54.218.53.128", "52.32.178.7"}
+
+
+def route(state):
+    state.mkdir(parents=True, exist_ok=True)
+    keyfile = state / "route.key"
+    if not keyfile.exists():
+        try:
+            with keyfile.open("x", encoding="ascii") as f:
+                f.write(secrets.token_urlsafe(32))
+        except FileExistsError:
+            pass
+    key = keyfile.read_text(encoding="ascii")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", key):
+        raise RuntimeError("Invalid private route file")
+    return "/tv/" + key
+
+
+@dataclass(frozen=True)
+class Probe:
+    signal_id: str
+    sent: float
+    event: str = "TEST"
+
+    @classmethod
+    def parse(cls, obj):
+        if set(obj) != {"event", "signal_id", "sent_at"}:
+            raise ValueError("expected event, signal_id, sent_at")
+        if not isinstance(obj["signal_id"], str) or not re.fullmatch(r"[A-Za-z0-9_:/+.-]{1,160}", obj["signal_id"]):
+            raise ValueError("invalid signal_id")
+        if not isinstance(obj["sent_at"], str):
+            raise ValueError("invalid sent_at")
+        stamp = datetime.fromisoformat(obj["sent_at"])
+        if stamp.tzinfo is None:
+            raise ValueError("sent_at needs a timezone")
+        return cls(obj["signal_id"], stamp.timestamp())
+
+    def fresh(self):
+        if not -5 <= time.time() - self.sent <= MAX_AGE:
+            raise ValueError("expired signal or timestamp in the future")
+
+
+def unique_keys(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return result
+
+
+def reply(start, status, result, mode="record-only"):
+    data = {"service": "mt5-demo-receiver", "result": result, "mode": mode}
+    if result == "online":
+        data["planb_text"] = "observe"
+        data["planb_format"] = 2
+        data["planb_order_test"] = 1
+    body = json.dumps(data).encode()
+    start(status, [("Content-Type", "application/json"), ("Cache-Control", "no-store"),
+                   ("Content-Length", str(len(body)))])
+    return [body]
+
+
+def application(state, max_lot):
+    private_path = route(state).encode()
+    journal = Journal(state / "alerts.sqlite3")
+    planb.initialize(journal)
+
+    def handle(env, start):
+        path = env.get("PATH_INFO", "")
+        if path == "/healthz" and env["REQUEST_METHOD"] == "GET":
+            with closing(journal.connect()) as db:
+                mode = journal.worker_mode(db)
+            return reply(start, "200 OK", "online", "record-only" if mode == "capture" else mode)
+        if not hmac.compare_digest(private_path, path.encode("utf-8")):
+            return reply(start, "404 Not Found", "not found")
+        if env.get("REMOTE_ADDR") not in SENDERS or env["wsgi.url_scheme"] != "https":
+            return reply(start, "403 Forbidden", "source not allowed")
+        if env["REQUEST_METHOD"] != "POST":
+            return reply(start, "405 Method Not Allowed", "POST required")
+        media = env.get("CONTENT_TYPE", "").partition(";")[0].strip().lower()
+        if media not in {"application/json", "text/plain"}:
+            return reply(start, "415 Unsupported Media Type", "JSON or PlanB text required")
+        try:
+            size = int(env.get("CONTENT_LENGTH") or 0)
+            if size < 1 or size > 8192:
+                return reply(start, "413 Payload Too Large", "body must be 1 to 8192 bytes")
+            body = env["wsgi.input"].read(size).decode("utf-8-sig")
+            obj = json.loads(body, object_pairs_hook=unique_keys) if media == "application/json" else body
+            if isinstance(obj, str):
+                order_test = planb.parse_order_test(obj, SYMBOL, max_lot)
+                if order_test is not None:
+                    outcome, _ = journal.receipt(order_test, "capture")
+                    return reply(start, "200 OK", "planb_test_" + outcome)
+                observed = planb.parse_message(obj, max_lot)
+                planb.record(journal, observed)
+                return reply(start, "200 OK", "planb_observed_" + observed["stage"].lower())
+            if not isinstance(obj, dict):
+                raise ValueError("expected a JSON object")
+            event = Probe.parse(obj) if obj.get("event") == "TEST" else Signal.parse(obj, SYMBOL, max_lot)
+            outcome, mode = journal.receipt(event, "capture" if isinstance(event, Probe) else "worker")
+        except FileExistsError:
+            return reply(start, "409 Conflict", "signal_id already used with different data")
+        except (ValueError, OverflowError, OSError, RecursionError):
+            return reply(start, "400 Bad Request", "invalid or expired message")
+        except sqlite3.Error:
+            return reply(start, "503 Service Unavailable", "storage unavailable")
+        return reply(start, "200 OK", outcome, "record-only" if mode == "capture" else mode)
+
+    return handle
+
+
+def save_url(state, *, verify_https=False):
+    opener = build_opener(ProxyHandler({}))
+    with opener.open("http://127.0.0.1:4040/api/tunnels", timeout=3) as response:
+        tunnels = json.load(response)["tunnels"]
+    local = f"127.0.0.1:{PORT}"
+    urls = {t["public_url"] for t in tunnels if t["config"]["addr"] in (local, "http://" + local)
+            and urlsplit(t["public_url"]).scheme == "https"}
+    if len(urls) != 1:
+        raise RuntimeError("Expected one ngrok HTTPS endpoint for the receiver")
+    public_url = urls.pop().rstrip("/")
+    if verify_https:
+        health_url = public_url + "/healthz"
+        try:
+            with urlopen(health_url, timeout=8) as response:
+                health = json.load(response)
+                if response.geturl() != health_url:
+                    raise ValueError("Unexpected redirect")
+        except (OSError, ValueError):
+            raise RuntimeError("Could not verify receiver health through ngrok HTTPS") from None
+        expected = {"service": "mt5-demo-receiver", "result": "online",
+                    "mode": "record-only", "planb_text": "observe"}
+        if not isinstance(health, dict) or any(health.get(key) != value for key, value in expected.items()):
+            raise RuntimeError("ngrok HTTPS did not return a record-only receiver")
+    path = state / "webhook-url.txt"
+    path.write_text(public_url + route(state), encoding="utf-8")
+    print("Private URL saved on this PC:", path)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=("serve", "url", "status", "planb-status"))
+    parser.add_argument("--max-lot", type=number, default=Decimal("0.10"))
+    parser.add_argument("--verify-https", action="store_true", help="Check public record-only health before saving the URL")
+    args = parser.parse_args()
+    if args.command == "url":
+        save_url(STATE, verify_https=args.verify_https)
+    elif args.command == "status":
+        for entry in Journal(STATE / "alerts.sqlite3").recent():
+            print(entry["status"], entry["id"], entry["note"])
+    elif args.command == "planb-status":
+        journal = Journal(STATE / "alerts.sqlite3")
+        planb.initialize(journal)
+        with closing(journal.connect()) as db:
+            recent = db.execute("SELECT * FROM planb_receipts ORDER BY id DESC LIMIT 20").fetchall()
+        if not recent:
+            print("No PlanB messages recorded.")
+        for row in recent:
+            received = datetime.fromtimestamp(row["received_utc"]).astimezone().isoformat(timespec="seconds")
+            print(received, "observed", row["event_json"])
+    else:
+        from waitress import serve
+        serve(application(STATE, args.max_lot), host="127.0.0.1", port=PORT,
+              trusted_proxy="127.0.0.1", trusted_proxy_count=1,
+              trusted_proxy_headers={"x-forwarded-for", "x-forwarded-proto"},
+              max_request_body_size=8192, max_request_header_size=16384,
+              channel_timeout=15, threads=4, expose_tracebacks=False)
+
+
+if __name__ == "__main__":
+    main()
+

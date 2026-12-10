@@ -1,0 +1,34 @@
+# Local installers and offline packages
+/*.zip
+/wheels/
+
+# Local environments, caches and runtime data
+/.venv/
+/venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store
+Thumbs.db
+/MT5ScreenTrader/
+/receiver/
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.log
+*.pid
+mt5-worker.lock
+
+# Account settings and credentials
+demo-target.json
+webhook-url.txt
+route.key
+ngrok-token.dpapi
+ngrok.yml
+ngrok.yaml
+.env
+.env.*
+!.env.example
+*.pem
+*.pfx

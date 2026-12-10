@@ -1,0 +1,134 @@
+[01] PREP — เตรียมตั้ง Buy Stop
+⏳ PREP (LONG): XAUUSD
+ตั้ง Buy Stop (ราคา Ask): 2650.20
+SL: 2645.20
+TP: 2655.20
+Lot Size: 0.6
+หมดอายุ: 10:06:00 (เวลาไทย) — ไม่เบรกให้ยกเลิก
+
+[02] PREP — เตรียมตั้ง Sell Stop
+⏳ PREP (SHORT): XAUUSD
+ตั้ง Sell Stop (ราคา Bid): 2649.80
+SL: 2654.80
+TP: 2644.80
+Lot Size: 0.6
+หมดอายุ: 10:06:00 (เวลาไทย) — ไม่เบรกให้ยกเลิก
+
+[03] CANCEL — ยกเลิก Buy Stop
+🚫 CANCEL Buy Stop: XAUUSD
+ราคา 2650.20 ไม่ถูกเบรก → ยกเลิกออเดอร์
+
+[04] CANCEL — ยกเลิก Sell Stop
+🚫 CANCEL Sell Stop: XAUUSD
+ราคา 2649.80 ไม่ถูกเบรก → ยกเลิกออเดอร์
+
+[05] FILLED — Buy Stop ถูกเติม ไม้ยังเปิดอยู่
+✅ BUY STOP FILLED (ออเดอร์เติมแล้ว ห้ามเข้าซ้ำ): XAUUSD
+Entry: 2650.20
+SL: 2645.20
+TP: 2655.20
+Lot Size: 0.6
+
+[06] FILLED — Sell Stop ถูกเติม ไม้ยังเปิดอยู่
+✅ SELL STOP FILLED (ออเดอร์เติมแล้ว ห้ามเข้าซ้ำ): XAUUSD
+Entry: 2649.80
+SL: 2654.80
+TP: 2644.80
+Lot Size: 0.6
+
+[07] Buy Stop ถูกเติมและชน TP ในแท่งเดียวกัน
+✅ BUY STOP FILLED (ออเดอร์เติมแล้ว ห้ามเข้าซ้ำ): XAUUSD
+Entry: 2650.20
+SL: 2645.20
+TP: 2655.20
+Lot Size: 0.6
+
+✅ TAKE PROFIT HIT: XAUUSD
+Closed at: 2655.20
+Result: 1.00 R
+
+[08] Buy Stop ถูกเติมและชน SL ในแท่งเดียวกัน
+✅ BUY STOP FILLED (ออเดอร์เติมแล้ว ห้ามเข้าซ้ำ): XAUUSD
+Entry: 2650.20
+SL: 2645.20
+TP: 2655.20
+Lot Size: 0.6
+
+❌ STOP LOSS HIT: XAUUSD
+Closed at: 2645.20
+Result: -1.00 R
+
+[09] Sell Stop ถูกเติมและชน TP ในแท่งเดียวกัน
+✅ SELL STOP FILLED (ออเดอร์เติมแล้ว ห้ามเข้าซ้ำ): XAUUSD
+Entry: 2649.80
+SL: 2654.80
+TP: 2644.80
+Lot Size: 0.6
+
+✅ TAKE PROFIT HIT: XAUUSD
+Closed at: 2644.80
+Result: 1.00 R
+
+[10] Sell Stop ถูกเติมและชน SL ในแท่งเดียวกัน
+✅ SELL STOP FILLED (ออเดอร์เติมแล้ว ห้ามเข้าซ้ำ): XAUUSD
+Entry: 2649.80
+SL: 2654.80
+TP: 2644.80
+Lot Size: 0.6
+
+❌ STOP LOSS HIT: XAUUSD
+Closed at: 2654.80
+Result: -1.00 R
+
+[11] Buy Stop ถูกเติมที่ Gap และชน SL ในแท่งเดียวกัน
+✅ BUY STOP FILLED (ออเดอร์เติมแล้ว ห้ามเข้าซ้ำ): XAUUSD
+Entry: 2650.70
+⚠️ เติมที่ Gap แย่กว่าราคาตั้ง 0.50
+SL: 2645.20
+TP: 2655.20
+Lot Size: 0.6
+
+❌ STOP LOSS HIT: XAUUSD
+Closed at: 2645.20
+Result: -1.10 R
+
+[12] Sell Stop ถูกเติมที่ Gap ไม้ยังเปิดอยู่
+✅ SELL STOP FILLED (ออเดอร์เติมแล้ว ห้ามเข้าซ้ำ): XAUUSD
+Entry: 2649.30
+⚠️ เติมที่ Gap แย่กว่าราคาตั้ง 0.50
+SL: 2654.80
+TP: 2644.80
+Lot Size: 0.6
+
+[13] สัญญาณ Buy ในโหมด Candle Close (PA)
+🟢 BUY SIGNAL: XAUUSD
+Entry: 2650.20
+SL: 2645.20
+TP: 2655.20
+Lot Size: 0.6
+
+[14] สัญญาณ Sell ในโหมด Candle Close (PA)
+🔴 SELL SIGNAL: XAUUSD
+Entry: 2649.80
+SL: 2654.80
+TP: 2644.80
+Lot Size: 0.6
+
+[15] ถึงเกณฑ์บังทุน — แจ้งให้เลื่อน SL
+⚠️ BREAKEVEN: XAUUSD
+Reached 0.7R
+Move SL to Entry: 2650.20
+
+[16] ราคากลับมาชน SL ที่เลื่อนบังทุนไว้ — ไม้ปิดแล้ว
+🛡 BREAKEVEN HIT: XAUUSD
+Closed at: 2650.20
+Result: 0.00 R
+
+[17] ถึงเกณฑ์บังทุนและแตะราคาเข้าในแท่งเดียวกัน
+⚠️ BREAKEVEN: XAUUSD
+Reached 0.7R
+Move SL to Entry: 2650.20
+
+🛡 BREAKEVEN HIT: XAUUSD
+Closed at: 2650.20
+Result: 0.00 R

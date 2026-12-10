@@ -1,0 +1,296 @@
+"""Read the pinned demo account through MT5 and operate its native New Order form."""
+import re
+import time
+from decimal import Decimal
+from pathlib import Path
+
+import MetaTrader5 as mt5
+import win32api
+import win32con
+import win32gui
+import win32process
+from pywinauto import Desktop
+from demo_target import local_target
+
+SERVER, SYMBOL = "CastleMarket-Server", "GOLD"
+MAX_LOTS = Decimal("0.10")
+FIELD_IDS = {"symbol": 10325, "lots": 10333, "sl": 10334, "tp": 10336}
+
+
+def dec(value):
+    return Decimal(str(value))
+
+
+def ensure(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def windows():
+    handles = []
+    win32gui.EnumWindows(lambda hwnd, _: handles.append(hwnd), None)
+    return [h for h in handles if win32gui.IsWindowVisible(h)]
+
+
+def owner_pid(hwnd):
+    return win32process.GetWindowThreadProcessId(hwnd)[1]
+
+
+class DemoTerminal:
+    def __init__(self):
+        ensure(mt5.initialize(path=str(local_target().terminal), timeout=5000), "MT5 connection unavailable")
+        self.account()
+        self.last_tick = None
+        self.last_change = 0.0
+
+    def account(self):
+        account, terminal = mt5.account_info(), mt5.terminal_info()
+        ensure(account and terminal and terminal.connected, "MT5 disconnected")
+        ensure((account.login, account.server, account.trade_mode, account.margin_mode) ==
+               (local_target().login, SERVER, mt5.ACCOUNT_TRADE_MODE_DEMO, mt5.ACCOUNT_MARGIN_MODE_RETAIL_HEDGING),
+               "wrong account, server or account type")
+        ensure(Path(terminal.path) == local_target().terminal.parent and account.trade_allowed, "wrong terminal or account disabled")
+        return account
+
+    def quote(self, wait, require_new=False):
+        if require_new:
+            self.last_tick, self.last_change = None, 0.0
+        deadline = time.monotonic() + wait
+        while True:
+            tick = mt5.symbol_info_tick(SYMBOL)
+            ensure(tick and tick.bid > 0 and tick.ask >= tick.bid, "invalid broker quote")
+            now = time.monotonic()
+            if self.last_tick is not None and tick.time_msc != self.last_tick:
+                self.last_change = now
+            self.last_tick = tick.time_msc
+            if 0 < self.last_change and now - self.last_change <= 5:
+                return tick
+            if now >= deadline:
+                raise ValueError("no recent quote update observed")
+            time.sleep(0.1)
+
+    def validate(self, signal, wait=0):
+        signal.fresh()
+        account = self.account()
+        info = mt5.symbol_info(SYMBOL)
+        ensure(signal.symbol == SYMBOL and signal.side in ("BUY", "SELL"), "wrong symbol or side")
+        ensure(info and info.trade_mode == mt5.SYMBOL_TRADE_MODE_FULL, "symbol not tradable")
+        ensure(mt5.positions_get(symbol=SYMBOL) == () and mt5.orders_get(symbol=SYMBOL) == (),
+               "existing GOLD position/order or query failed")
+        lots, sl, tp = map(dec, (signal.lots, signal.sl, signal.tp))
+        step, minimum = dec(info.volume_step), dec(info.volume_min)
+        ensure(step > 0 and minimum <= lots <= min(MAX_LOTS, dec(info.volume_max))
+               and (lots - minimum) % step == 0, "invalid lot size or step")
+        size = dec(info.trade_tick_size)
+        ensure(size > 0 and sl > 0 and tp > 0 and sl % size == 0 and tp % size == 0,
+               "protective prices off tick grid")
+        tick = self.quote(wait)
+        buy = signal.side == "BUY"
+        reference = dec(tick.bid if buy else tick.ask)
+        distance = dec(info.trade_stops_level) * dec(info.point)
+        lower, upper = (sl, tp) if buy else (tp, sl)
+        ensure(lower < reference < upper and reference - lower >= distance and upper - reference >= distance,
+               "SL/TP outside broker rules at current quote")
+        entry = tick.ask if buy else tick.bid
+        ensure((tp > dec(entry) if buy else tp < dec(entry)), "TP on wrong side of entry price")
+        margin = mt5.order_calc_margin(mt5.ORDER_TYPE_BUY if buy else mt5.ORDER_TYPE_SELL,
+                                       SYMBOL, float(lots), entry)
+        ensure(margin is not None and 0 <= margin <= account.margin_free, "insufficient or unknown margin")
+        return tick, info.point
+
+    def confirm(self, signal):
+        """Only label filled when the entry deals and broker protective levels match."""
+        self.account()
+        # Some servers stamp history in broker wall time. Match a unique tag across a wide window.
+        history = mt5.history_deals_get(int(signal.sent) - 86400, int(time.time()) + 86400, group=SYMBOL)
+        if history is None:
+            return None
+        side = mt5.DEAL_TYPE_BUY if signal.side == "BUY" else mt5.DEAL_TYPE_SELL
+        matches = [d for d in history if d.comment == signal.tag and d.entry == mt5.DEAL_ENTRY_IN]
+        if (not matches or any(d.symbol != SYMBOL or d.type != side for d in matches)
+                or len({(d.position_id, d.order) for d in matches}) != 1):
+            return None
+        volume = sum(dec(d.volume) for d in matches)
+        if volume != dec(signal.lots):
+            return None
+        position_id, order = matches[0].position_id, matches[0].order
+        positions = mt5.positions_get(symbol=SYMBOL)
+        if positions is None:
+            return None
+        position = next((p for p in positions if p.identifier == position_id), None)
+        if position is not None:
+            if (dec(position.volume), dec(position.sl), dec(position.tp)) != (
+                    volume, dec(signal.sl), dec(signal.tp)):
+                return None
+        else:
+            orders = mt5.history_orders_get(ticket=order)
+            deals = mt5.history_deals_get(position=position_id)
+            if not orders or not deals:
+                return None
+            if (dec(orders[0].sl), dec(orders[0].tp)) != (dec(signal.sl), dec(signal.tp)):
+                return None
+            exits = [d for d in deals if d.entry in (mt5.DEAL_ENTRY_OUT, mt5.DEAL_ENTRY_OUT_BY)]
+            if sum(dec(d.volume) for d in exits) != volume:
+                return None
+        price = sum(dec(d.price) * dec(d.volume) for d in matches) / volume
+        return f"order={order} deal={matches[0].ticket} position={position_id} lots={volume} price={price} sl={signal.sl} tp={signal.tp}"
+
+
+class OrderForm:
+    def __init__(self):
+        heads = [h for h in windows() if win32gui.GetClassName(h) == "MetaQuotes::MetaTrader::5.00"
+                 and self.correct_title(h)]
+        ensure(len(heads) == 1, "expected one GOLD demo chart window")
+        self.main = heads[0]
+        self.pid = owner_pid(self.main)
+        process = win32api.OpenProcess(win32con.PROCESS_QUERY_INFORMATION | win32con.PROCESS_VM_READ,
+                                       False, self.pid)
+        try:
+            ensure(Path(win32process.GetModuleFileNameEx(process, 0)) == local_target().terminal, "terminal executable mismatch")
+        finally:
+            process.Close()
+        self.dialog = None
+        self.controls = {}
+        self.original = {}
+
+    @staticmethod
+    def correct_title(hwnd):
+        title = win32gui.GetWindowText(hwnd)
+        return title.startswith(f"{local_target().login} - {SERVER}: Demo Account - Hedge - ") and " - [GOLD," in title
+
+    def dialogs(self):
+        return [h for h in windows() if h != self.main and owner_pid(h) == self.pid
+                and win32gui.GetWindow(h, win32con.GW_OWNER) and win32gui.GetClassName(h) != "tooltips_class32"]
+
+    def open(self):
+        ensure(win32gui.IsWindowEnabled(self.main) and not win32gui.IsIconic(self.main) and not self.dialogs(),
+               "terminal busy, minimized or user dialog open")
+        toolbar = Desktop(backend="uia").window(handle=self.main).descendants(title="New Order", control_type="MenuItem")
+        if toolbar:
+            ensure(len(toolbar) == 1 and toolbar[0].is_enabled(), "New Order control ambiguous or disabled")
+            toolbar[0].invoke()
+        else:
+            win32gui.PostMessage(self.main, win32con.WM_KEYDOWN, win32con.VK_F9, 0x430001)
+            win32gui.PostMessage(self.main, win32con.WM_KEYUP, win32con.VK_F9, 0xC0430001)
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            modals = self.dialogs()
+            if modals:
+                ensure(len(modals) == 1 and win32gui.GetWindowText(modals[0]) == "Order: GOLD - GOLD"
+                       and win32gui.GetWindow(modals[0], win32con.GW_OWNER) == self.main,
+                       "unexpected order dialog")
+                self.dialog = modals[0]
+                break
+            time.sleep(0.08)
+        ensure(self.dialog, "New Order did not open")
+        dlg = Desktop(backend="uia").window(handle=self.dialog)
+        for name, cid in FIELD_IDS.items():
+            self.controls[name] = dlg.child_window(auto_id=str(cid), control_type="Edit").wrapper_object()
+        self.controls["tag"] = dlg.child_window(auto_id="10339", control_type="ComboBox").child_window(
+            auto_id="1001", control_type="Edit").wrapper_object()
+        self.summaries = {name: dlg.child_window(auto_id=str(cid), control_type="Text").wrapper_object()
+                          for name, cid in (("lots", 10881), ("sl", 11138), ("tp", 11139))}
+        self.buttons = {}
+        for side, cid, label in (("BUY", 10408, "Buy by Market"), ("SELL", 10409, "Sell by Market")):
+            b = dlg.child_window(auto_id=str(cid), control_type="Button", title=label).wrapper_object()
+            self.buttons[side] = (b.handle, cid, label)
+        self.original = {k: self.controls[k].get_value() for k in ("lots", "sl", "tp", "tag")}
+
+    def guard(self):
+        ensure(win32gui.IsWindow(self.main) and owner_pid(self.main) == self.pid and self.correct_title(self.main)
+               and not win32gui.IsIconic(self.main), "chart/account changed")
+        ensure(self.dialog and self.dialogs() == [self.dialog]
+               and win32gui.GetWindowText(self.dialog) == "Order: GOLD - GOLD"
+               and win32gui.IsWindowEnabled(self.dialog), "order form no longer active")
+        ensure(self.controls["symbol"].get_value().split(",")[0].strip() == SYMBOL, "unexpected form symbol")
+
+    def fill(self, signal):
+        self.guard()
+        for key in ("lots", "sl", "tp", "tag"):
+            self.write_field(key, getattr(signal, key))
+
+    def write_field(self, key, text):
+        field = self.controls[key]
+        ensure(field.is_enabled() and field.is_visible() and win32gui.IsChild(self.dialog, field.handle),
+               f"{key} unavailable")
+        # MT5 commits numeric inputs on keyboard edits and when focus leaves the edit.
+        # UIA ValuePattern alone can echo text while the outgoing request still contains zero.
+        win32gui.SendMessageTimeout(self.dialog, win32con.WM_NEXTDLGCTL, field.handle, 1,
+                                    win32con.SMTO_ABORTIFHUNG, 1000)
+        win32gui.SendMessageTimeout(field.handle, win32con.EM_SETSEL, 0, -1, win32con.SMTO_ABORTIFHUNG, 1000)
+        for char in text:
+            win32gui.SendMessageTimeout(field.handle, win32con.WM_CHAR, ord(char), 1,
+                                        win32con.SMTO_ABORTIFHUNG, 1000)
+        if not text:
+            win32gui.SendMessageTimeout(field.handle, win32con.WM_CHAR, 8, 1, win32con.SMTO_ABORTIFHUNG, 1000)
+
+    def verify(self, signal):
+        self.guard()
+        for key in ("lots", "sl", "tp"):
+            ensure(dec(self.controls[key].get_value()) == dec(getattr(signal, key)), f"{key} readback differs")
+        ensure(self.controls["tag"].get_value() == signal.tag, "order comment readback differs")
+        self.verify_calculation(signal)
+        hwnd, cid, caption = self.buttons[signal.side]
+        ensure(win32gui.IsChild(self.dialog, hwnd) and win32gui.GetDlgCtrlID(hwnd) == cid
+               and win32gui.GetWindowText(hwnd) == caption and win32gui.GetClassName(hwnd).lower() == "button"
+               and win32gui.IsWindowVisible(hwnd) and win32gui.IsWindowEnabled(hwnd), "wrong or disabled side button")
+        return hwnd
+
+    def verify_calculation(self, signal):
+        # These labels come from MT5's calculated order model, independently of the edit boxes.
+        info = mt5.symbol_info(SYMBOL)
+        ensure(info and info.point > 0 and info.trade_contract_size > 0, "missing symbol specification")
+        units = dec(signal.lots) * dec(info.trade_contract_size)
+        span = abs(dec(signal.tp) - dec(signal.sl)) / dec(info.point)
+        deadline = time.monotonic() + 2
+        while True:
+            volume = self.summaries["lots"].window_text().split()
+            readings = [re.match(r"^([\d, ]+)\s+points?\b", self.summaries[k].window_text().strip())
+                        for k in ("sl", "tp")]
+            if len(volume) == 2 and volume[1] == SYMBOL and dec(volume[0]) == units and all(readings):
+                points = [int(r[1].replace(",", "").replace(" ", "")) for r in readings]
+                if min(points) > 0 and abs(sum(points) - span) <= 2:
+                    return
+            if time.monotonic() >= deadline:
+                raise ValueError("MT5 calculated lot size or SL/TP distances did not match the edits")
+            time.sleep(0.08)
+
+    def click(self, signal, before_dispatch=None):
+        hwnd = self.verify(signal)
+        signal.fresh()
+        if before_dispatch is not None:
+            before_dispatch()
+        # One directed native button click. A timeout after dispatch is an unknown outcome.
+        win32gui.SendMessageTimeout(hwnd, win32con.BM_CLICK, 0, 0, win32con.SMTO_ABORTIFHUNG, 1500)
+
+    def close_receipt(self):
+        # Some terminal builds retain the confirmation dialog after a successful deal.
+        if not self.dialog or not win32gui.IsWindow(self.dialog) or self.dialogs() != [self.dialog]:
+            return
+        if win32gui.GetWindow(self.dialog, win32con.GW_OWNER) != self.main:
+            return
+        visible_buttons = []
+        def collect(hwnd, _):
+            if win32gui.IsWindowVisible(hwnd) and win32gui.GetClassName(hwnd).lower() == "button":
+                visible_buttons.append(win32gui.GetWindowText(hwnd).replace("&", ""))
+            return True
+        win32gui.EnumChildWindows(self.dialog, collect, None)
+        if visible_buttons == ["OK"]:
+            win32gui.PostMessage(self.dialog, win32con.WM_CLOSE, 0, 0)
+
+    def cancel(self):
+        if not self.dialog or not win32gui.IsWindow(self.dialog):
+            return
+        ensure(owner_pid(self.dialog) == self.pid and win32gui.GetWindowText(self.dialog) == "Order: GOLD - GOLD",
+               "dialog changed before cleanup")
+        try:
+            if self.original:
+                self.guard()
+                for key, value in self.original.items():
+                    self.write_field(key, value)
+        finally:
+            win32gui.PostMessage(self.dialog, win32con.WM_CLOSE, 0, 0)
+        deadline = time.monotonic() + 2
+        while win32gui.IsWindow(self.dialog) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        ensure(not win32gui.IsWindow(self.dialog), "preview form did not close")

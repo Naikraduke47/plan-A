@@ -1,0 +1,8 @@
+# Windows x64, CPython 3.14. Packages used by the receiver and desktop worker.
+waitress==3.0.2
+MetaTrader5==5.0.5735
+numpy==2.5.0
+pywinauto==0.6.9
+pywin32==312
+comtypes==1.5.0
+six==1.17.0

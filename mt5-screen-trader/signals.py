@@ -1,0 +1,171 @@
+"""TradingView signal contract, durable idempotency and order journal."""
+import hashlib
+import json
+import re
+import sqlite3
+import time
+from contextlib import closing
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
+
+MAX_AGE = 60
+
+
+def number(value):
+    if isinstance(value, bool) or not isinstance(value, (str, int, float, Decimal)):
+        raise ValueError("expected a decimal number")
+    raw = str(value)
+    if not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,8})?", raw):
+        raise ValueError("expected a positive decimal without separators")
+    try:
+        result = Decimal(raw)
+    except InvalidOperation as exc:
+        raise ValueError("invalid number") from exc
+    if result <= 0:
+        raise ValueError("numbers must be positive")
+    return result
+
+
+@dataclass(frozen=True)
+class Signal:
+    signal_id: str
+    symbol: str
+    side: str
+    sent: float
+    lots: str
+    sl: str
+    tp: str
+    entry: str | None = None
+
+    @property
+    def tag(self):
+        return "tv-" + hashlib.sha256(self.signal_id.encode()).hexdigest()[:20]
+
+    def fresh(self):
+        if not -5 <= time.time() - self.sent <= MAX_AGE:
+            raise ValueError("expired signal or timestamp in the future")
+
+    @classmethod
+    def parse(cls, data, symbol, max_lot):
+        keys = {"signal_id", "symbol", "side", "sent_at", "lots", "sl", "tp"}
+        if not isinstance(data, dict) or set(data) not in (keys, keys | {"entry"}):
+            raise ValueError("required fields: " + ", ".join(sorted(keys)))
+        sid = data["signal_id"]
+        if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9_.:/+-]{1,160}", sid):
+            raise ValueError("invalid signal_id")
+        if data["symbol"] != symbol or data["side"] not in ("BUY", "SELL"):
+            raise ValueError("unsupported symbol or side")
+        if not isinstance(data["sent_at"], str):
+            raise ValueError("sent_at must be an ISO timestamp")
+        sent = datetime.fromisoformat(data["sent_at"])
+        if sent.tzinfo is None:
+            raise ValueError("sent_at needs a timezone")
+        lots, sl, tp = (number(data[k]) for k in ("lots", "sl", "tp"))
+        if lots > max_lot or (sl >= tp if data["side"] == "BUY" else tp >= sl):
+            raise ValueError("lot limit or protective price order invalid")
+        entry = number(data["entry"]) if "entry" in data else None
+        if entry is not None and not min(sl, tp) < entry < max(sl, tp):
+            raise ValueError("entry reference must be between SL and TP")
+        return cls(sid, symbol, data["side"], sent.timestamp(),
+                   *(format(n.normalize(), "f") for n in (lots, sl, tp)),
+                   entry=format(entry.normalize(), "f") if entry is not None else None)
+
+
+class Journal:
+    def __init__(self, path):
+        self.path = path
+        with closing(self.connect()) as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("""CREATE TABLE IF NOT EXISTS signals
+                (id TEXT PRIMARY KEY, payload TEXT NOT NULL, mode TEXT NOT NULL,
+                 status TEXT NOT NULL, note TEXT NOT NULL, updated REAL NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS worker
+                (id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL, expires REAL NOT NULL)""")
+            db.execute("CREATE INDEX IF NOT EXISTS signal_status ON signals(status)")
+
+    def announce(self, mode):
+        if mode not in ("preview", "demo", "capture"):
+            raise ValueError("invalid worker mode")
+        with closing(self.connect()) as db:
+            db.execute("INSERT OR REPLACE INTO worker VALUES(1,?,?)", (mode, time.time() + 30))
+
+    @staticmethod
+    def worker_mode(db):
+        row = db.execute("""SELECT mode FROM worker WHERE id=1 AND expires>?
+                         AND NOT EXISTS (SELECT 1 FROM signals WHERE status='uncertain')""",
+                         (time.time(),)).fetchone()
+        return row["mode"] if row else "capture"
+
+    def connect(self):
+        db = sqlite3.connect(self.path, isolation_level=None, timeout=1)
+        db.row_factory = sqlite3.Row
+        return db
+
+    def accept(self, signal, mode):
+        return self.receipt(signal, mode)[0]
+
+    def receipt(self, signal, mode):
+        data = asdict(signal)
+        if data.get("entry") is None:
+            data.pop("entry", None)  # Preserve the serialized form of pre-existing receipts.
+        body = json.dumps(data, sort_keys=True)
+        with closing(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM signals WHERE id=?", (signal.signal_id,)).fetchone()
+            if row:
+                if body != row["payload"]:
+                    raise FileExistsError("signal_id already used with different data")
+                return "duplicate", row["mode"]
+            signal.fresh()
+            if mode == "worker":
+                mode = self.worker_mode(db)
+            status = "recorded" if mode == "capture" else "queued"
+            db.execute("INSERT INTO signals VALUES(?,?,?,?,'',?)",
+                       (signal.signal_id, body, mode, status, time.time()))
+            db.commit()
+            return status, mode
+
+    def restart(self, *, planb_only=False):
+        with closing(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""UPDATE signals
+                SET status=CASE status WHEN 'submitting' THEN 'uncertain' ELSE 'skipped' END,
+                    note=CASE status WHEN 'submitting' THEN 'restart during submit' ELSE 'restart before click' END
+                WHERE status IN ('submitting','preparing') AND (NOT ? OR id GLOB 'planb@*')""", (planb_only,))
+            if not planb_only:
+                db.execute("UPDATE signals SET status='skipped',note='old worker session' WHERE status='queued'")
+                db.execute("DELETE FROM worker")
+            db.commit()
+
+    def uncertain(self):
+        with closing(self.connect()) as db:
+            return [Signal(**json.loads(row["payload"])) for row in
+                    db.execute("SELECT payload FROM signals WHERE status='uncertain' ORDER BY rowid")]
+
+    def next(self, mode):
+        with closing(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM signals WHERE status IN ('submitting','uncertain','preparing')").fetchone():
+                return None
+            row = db.execute("SELECT * FROM signals WHERE status='queued' ORDER BY rowid LIMIT 1").fetchone()
+            if not row:
+                return None
+            same = row["mode"] == mode
+            db.execute("UPDATE signals SET status=?,note=?,updated=? WHERE id=?",
+                       ("preparing" if same else "skipped", "" if same else "service mode changed",
+                        time.time(), row["id"]))
+            db.commit()
+            return Signal(**json.loads(row["payload"])) if same else None
+
+    def mark(self, sid, previous, status, note=""):
+        with closing(self.connect()) as db:
+            changed = db.execute("UPDATE signals SET status=?,note=?,updated=? WHERE id=? AND status=?",
+                                 (status, note[:500], time.time(), sid, previous)).rowcount
+            if changed != 1:
+                raise RuntimeError("unexpected journal state")
+
+    def recent(self):
+        with closing(self.connect()) as db:
+            return db.execute("SELECT id,status,note FROM signals ORDER BY rowid DESC LIMIT 20").fetchall()
+
