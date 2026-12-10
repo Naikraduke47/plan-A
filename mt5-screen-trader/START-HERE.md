@@ -1,6 +1,6 @@
 # ติดตั้ง MT5 Screen Trader บน Windows
 
-ถ้ามีลิงก์ GitHub ให้ส่งลิงก์พร้อมคำว่า **ช่วยติดตั้งระบบเทรดออโต้นี้ให้หน่อย** ให้ Codex หรือ Claude Code บนเครื่องปลายทางได้เลย [ขั้นตอนที่เอเจนต์ทำให้](INSTALL-FROM-LINK.md)
+ถ้าต้องการให้เครื่องรับสัญญาณเองทุกครั้งที่เข้า Windows ให้วางลิงก์ GitHub ใน Codex หรือ Claude Code บนเครื่องนั้น แล้วพิมพ์ **“ช่วยติดตั้งระบบนี้ ตั้งให้รับและบันทึกสัญญาณเองหลังฉันเข้า Windows และทดสอบด้วย Alert จาก TradingView ให้ด้วย”** เอเจนต์จะใช้ขั้นตอนด้านล่างและตั้งการเปิดอัตโนมัติหลังตรวจการเชื่อมต่อผ่านแล้ว [ขั้นตอนที่เอเจนต์ทำให้](INSTALL-FROM-LINK.md)
 
 **เครื่องใหม่ที่เพิ่งลง Codex หรือ Claude Code** เริ่มจาก [รายการของที่ต้องเตรียมและวิธีตรวจเครื่อง](REQUIREMENTS.md) ก่อนรันสคริปต์ติดตั้ง
 
@@ -45,11 +45,11 @@ $botPython = Join-Path $env:LOCALAPPDATA 'MT5ScreenTrader\venv\Scripts\python.ex
 ## 4. สลับ Webhook แล้วตรวจรับ
 
 1. เตรียม ngrok CLI ใน PATH และตั้ง authtoken ของเจ้าของเครื่องตามคู่มือผู้ให้บริการ เก็บข้อมูลลงชื่อเข้าใช้ไว้ที่ปลายทาง [ngrok สำหรับ Windows](https://ngrok.com/download/windows)
-2. ก่อนเปิด URL ใหม่ พัก Alert ที่จะย้าย หยุดตัวส่งและ tunnel เดิม ตรวจประวัติและสถานะเดโมให้ตรงกัน ใช้เครื่องเดียวส่งคำสั่งต่อบัญชี อ่านวิธีสลับและย้อนกลับใน [รายการตรวจรับและย้ายเครื่อง](WINDOWS-CUTOVER.md)
+2. เมื่อติดตั้งครั้งแรกให้ไปข้อ 3 ได้เลย หากกำลังย้าย Alert จากเครื่องเดิม ให้พักเฉพาะ Alert ที่จะย้าย ตรวจประวัติและสถานะเดโม แล้วสลับตัวส่งและการเชื่อมต่อตาม [รายการตรวจรับและย้ายเครื่อง](WINDOWS-CUTOVER.md)
 3. เปิดตัวรับบนเครื่องใหม่ ตรวจโหมด แล้วคัดลอก URL โดยไม่พิมพ์ออกจอ
 
 ```powershell
-.\start-receiver.ps1
+.\install-agent.ps1 -Step Receive
 Invoke-RestMethod http://127.0.0.1:8765/healthz
 Get-Content "$env:LOCALAPPDATA\MT5ScreenTrader\receiver\webhook-url.txt" -Raw | Set-Clipboard
 ```

@@ -1,12 +1,13 @@
 # Entry points for a local installation agent, run from the checked-out project.
 [CmdletBinding()]
-param([ValidateSet('Prepare','Signup','LinkNgrok','Receive')][string]$Step = 'Prepare')
+param([ValidateSet('Prepare','Signup','LinkNgrok','Receive','Status','EnableStartup','DisableStartup')][string]$Step = 'Prepare')
 
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT' -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
     throw 'Use Windows PowerShell on the x64 Windows machine that will run MT5.'
 }
 $runtime = Join-Path $env:LOCALAPPDATA 'MT5ScreenTrader'
+$windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 
 function Test-ProjectPython {
     $py = Get-Command py.exe -ErrorAction SilentlyContinue
@@ -29,6 +30,76 @@ function Install-Dependency($id, $source) {
     if ($LASTEXITCODE) { throw "WinGet could not install $id. Use the publisher instructions, then repeat Prepare." }
     $paths = @($env:Path, [Environment]::GetEnvironmentVariable('Path','User'), [Environment]::GetEnvironmentVariable('Path','Machine'))
     $env:Path = ($paths | Where-Object { $_ }) -join ';'
+}
+
+function Start-RecordOnlyReceiver {
+    & (Join-Path $PSScriptRoot 'start-receiver.ps1') -RecordOnly
+    $health = Invoke-RestMethod 'http://127.0.0.1:8765/healthz' -TimeoutSec 5
+    if ($health.service -ne 'mt5-demo-receiver' -or $health.mode -ne 'record-only' -or $health.planb_text -ne 'observe') {
+        throw 'Receiver did not pass the installation checks.'
+    }
+    Write-Output 'Receiver and HTTPS tunnel ready. Match a new TradingView TEST with the local journal.'
+}
+
+function Get-ReceiverTaskName {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    "MT5 Screen Trader Receiver ($($identity.User.Value))"
+}
+
+function Get-ReceiverTaskArguments {
+    '-NoProfile -NonInteractive -WindowStyle Hidden -File "{0}" -Step Receive' -f $PSCommandPath
+}
+
+function Get-InstallationStatus {
+    $python = Join-Path $runtime 'venv\Scripts\python.exe'
+    $installed = Test-Path -LiteralPath $python -PathType Leaf
+    $taskName = Get-ReceiverTaskName
+    $task = Get-ScheduledTask -TaskPath '\' | Where-Object TaskName -EQ $taskName
+    $taskInfo = $null
+    $startup = 'not-configured'
+    if ($task) {
+        $taskInfo = $task | Get-ScheduledTaskInfo
+        if ($task.State -eq 'Disabled') {
+            $startup = 'disabled'
+        } elseif (@($task.Actions).Count -ne 1 -or $task.Actions[0].Execute -ne $windowsPowerShell -or
+            $task.Actions[0].Arguments -ne (Get-ReceiverTaskArguments)) {
+            $startup = 'source-mismatch'
+        } else {
+            $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+            $triggers = @($task.Triggers | Where-Object {
+                $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' -and $_.Enabled -and
+                    $_.UserId -in @($identity.Name, $identity.User.Value)
+            })
+            $startup = if ($triggers.Count -eq 1) { 'enabled' } else { 'trigger-mismatch' }
+        }
+    }
+
+    $mode = 'offline'
+    $tunnel = 'not-checked'
+    try {
+        $health = Invoke-RestMethod 'http://127.0.0.1:8765/healthz' -TimeoutSec 3 -MaximumRedirection 0
+        if ($health.service -eq 'mt5-demo-receiver' -and $health.result -eq 'online' -and
+            $health.planb_text -eq 'observe' -and $health.mode -in @('record-only','preview','demo')) {
+            $mode = $health.mode
+        } else {
+            $mode = 'unexpected-response'
+        }
+    } catch {
+        # A stopped receiver is an expected status, especially before first setup.
+    }
+    if ($mode -eq 'record-only' -and $installed) {
+        $tunnel = & $python -B (Join-Path $PSScriptRoot 'receiver.py') check-tunnel
+        if ($LASTEXITCODE -ne 0) { $tunnel = 'unavailable' }
+    }
+
+    [pscustomobject]@{
+        PythonEnvironment = $installed
+        Startup = $startup
+        LastStartupRun = $taskInfo.LastRunTime
+        LastStartupResult = $taskInfo.LastTaskResult
+        ReceiverMode = $mode
+        HttpsTunnel = $tunnel
+    }
 }
 
 switch ($Step) {
@@ -62,21 +133,43 @@ switch ($Step) {
     'LinkNgrok' {
         if (!(Test-Path -LiteralPath (Join-Path $runtime 'venv\Scripts\python.exe') -PathType Leaf)) { throw 'Run Prepare first.' }
         Start-Process 'https://dashboard.ngrok.com/get-started/your-authtoken'
-        $hostExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
         $prompt = Join-Path $PSScriptRoot 'link-ngrok-private.ps1'
         Write-Output 'Waiting for the account owner in the private ngrok setup window.'
-        $inputWindow = Start-Process -FilePath $hostExe -ArgumentList ('-NoProfile -File "{0}"' -f $prompt) -Wait -PassThru
+        $inputWindow = Start-Process -FilePath $windowsPowerShell -ArgumentList ('-NoProfile -File "{0}"' -f $prompt) -Wait -PassThru
         if ($inputWindow.ExitCode -ne 0 -or !(Test-Path -LiteralPath (Join-Path $runtime 'ngrok-token.dpapi') -PathType Leaf)) {
             throw 'Account linking did not finish. Return to LinkNgrok when the owner is ready.'
         }
         Write-Output 'Token saved. Continue with Receive to verify the ngrok connection.'
     }
     'Receive' {
-        & (Join-Path $PSScriptRoot 'start-receiver.ps1') -RecordOnly
-        $health = Invoke-RestMethod 'http://127.0.0.1:8765/healthz' -TimeoutSec 5
-        if ($health.service -ne 'mt5-demo-receiver' -or $health.mode -ne 'record-only' -or $health.planb_text -ne 'observe') {
-            throw 'Receiver did not pass the installation checks.'
+        Start-RecordOnlyReceiver
+    }
+    'Status' {
+        Get-InstallationStatus
+    }
+    'EnableStartup' {
+        Start-RecordOnlyReceiver
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+        $taskName = Get-ReceiverTaskName
+        $taskArguments = Get-ReceiverTaskArguments
+        $action = New-ScheduledTaskAction -Execute $windowsPowerShell -Argument $taskArguments -WorkingDirectory $PSScriptRoot
+        $trigger = New-ScheduledTaskTrigger -AtLogOn -User $identity.Name
+        # Give Windows time to connect and any previous worker heartbeat time to expire.
+        $trigger.Delay = 'PT45S'
+        $principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType Interactive -RunLevel Limited
+        $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -AllowStartIfOnBatteries `
+            -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 3) `
+            -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+        Register-ScheduledTask -TaskPath '\' -TaskName $taskName -Action $action -Trigger $trigger `
+            -Principal $principal -Settings $settings -Force | Out-Null
+        Write-Output 'Record-only startup is enabled for this Windows account.'
+    }
+    'DisableStartup' {
+        $taskName = Get-ReceiverTaskName
+        $task = Get-ScheduledTask -TaskPath '\' | Where-Object TaskName -EQ $taskName
+        if ($task -and $task.State -ne 'Disabled') {
+            $task | Disable-ScheduledTask | Out-Null
         }
-        Write-Output 'Receiver and HTTPS tunnel ready. Match a new TradingView TEST with the local journal.'
+        Write-Output 'Record-only startup is disabled for this Windows account.'
     }
 }

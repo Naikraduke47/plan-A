@@ -132,7 +132,7 @@ def application(state, max_lot):
     return handle
 
 
-def save_url(state, *, verify_https=False):
+def receiver_public_url():
     opener = build_opener(ProxyHandler({}))
     with opener.open("http://127.0.0.1:4040/api/tunnels", timeout=3) as response:
         tunnels = json.load(response)["tunnels"]
@@ -141,33 +141,59 @@ def save_url(state, *, verify_https=False):
             and urlsplit(t["public_url"]).scheme == "https"}
     if len(urls) != 1:
         raise RuntimeError("Expected one ngrok HTTPS endpoint for the receiver")
-    public_url = urls.pop().rstrip("/")
+    return urls.pop().rstrip("/")
+
+
+def verify_public_health(public_url):
+    health_url = public_url + "/healthz"
+    try:
+        with urlopen(health_url, timeout=8) as response:
+            health = json.load(response)
+            if response.geturl() != health_url:
+                raise ValueError("Unexpected redirect")
+    except (OSError, ValueError):
+        raise RuntimeError("Could not verify receiver health through ngrok HTTPS") from None
+    expected = {"service": "mt5-demo-receiver", "result": "online",
+                "mode": "record-only", "planb_text": "observe"}
+    if not isinstance(health, dict) or any(health.get(key) != value for key, value in expected.items()):
+        raise RuntimeError("ngrok HTTPS did not return a record-only receiver")
+
+
+def save_url(state, *, verify_https=False):
+    public_url = receiver_public_url()
     if verify_https:
-        health_url = public_url + "/healthz"
-        try:
-            with urlopen(health_url, timeout=8) as response:
-                health = json.load(response)
-                if response.geturl() != health_url:
-                    raise ValueError("Unexpected redirect")
-        except (OSError, ValueError):
-            raise RuntimeError("Could not verify receiver health through ngrok HTTPS") from None
-        expected = {"service": "mt5-demo-receiver", "result": "online",
-                    "mode": "record-only", "planb_text": "observe"}
-        if not isinstance(health, dict) or any(health.get(key) != value for key, value in expected.items()):
-            raise RuntimeError("ngrok HTTPS did not return a record-only receiver")
+        verify_public_health(public_url)
     path = state / "webhook-url.txt"
     path.write_text(public_url + route(state), encoding="utf-8")
     print("Private URL saved on this PC:", path)
 
 
+def check_tunnel(state):
+    try:
+        public_url = receiver_public_url()
+        verify_public_health(public_url)
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+        return "unavailable"
+    try:
+        saved_url = (state / "webhook-url.txt").read_text(encoding="utf-8")
+        key = (state / "route.key").read_text(encoding="ascii")
+    except (OSError, UnicodeError):
+        return "url-not-saved"
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", key) or saved_url != public_url + "/tv/" + key:
+        return "url-changed"
+    return "ready"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("serve", "url", "status", "planb-status"))
+    parser.add_argument("command", choices=("serve", "url", "status", "planb-status", "check-tunnel"))
     parser.add_argument("--max-lot", type=number, default=Decimal("0.10"))
     parser.add_argument("--verify-https", action="store_true", help="Check public record-only health before saving the URL")
     args = parser.parse_args()
     if args.command == "url":
         save_url(STATE, verify_https=args.verify_https)
+    elif args.command == "check-tunnel":
+        print(check_tunnel(STATE))
     elif args.command == "status":
         for entry in Journal(STATE / "alerts.sqlite3").recent():
             print(entry["status"], entry["id"], entry["note"])
