@@ -107,6 +107,16 @@ class DesktopTests(unittest.TestCase):
         with patch("signals.time.time", return_value=self.now + 31):
             self.assertEqual(Journal.desktop_status(self.journal.path, self.session)["state"], "review")
 
+    def test_upgrade_recognizes_failed_initial_setup_on_an_unused_stopped_install(self):
+        profile = self.state.parent / "demo-target.json"
+        reason = f"Configure the demo login and full MT5 terminal64.exe path in {profile}"
+        self.journal.desktop_update(self.session, self.now, "review", {"account": "", "reason": reason})
+        (self.state / "mt5-worker.stop").touch()
+        self.assertEqual(Journal.desktop_status(self.journal.path, self.session),
+                         {"state": "stopped", "account": "", "reason": reason})
+        self.post(self.text("existing", self.now))
+        self.assertEqual(Journal.desktop_status(self.journal.path, self.session)["state"], "review")
+
     def test_full_desktop_loop_starts_accepts_exactly_one_and_stops(self):
         import mt5_screen
         stop = self.state / "mt5-worker.stop"

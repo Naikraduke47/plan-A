@@ -123,16 +123,26 @@ class Journal:
 
     @staticmethod
     def desktop_status(path, session):
-        row = None
-        if path.is_file():
-            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
-                db.row_factory = sqlite3.Row
-                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='desktop_session'").fetchone():
-                    row = db.execute("SELECT * FROM desktop_session WHERE session=?", (session,)).fetchone()
-        if not row:
-            return {"state": "starting", "reason": ""}
-        data = json.loads(row["details"])
-        data["state"] = row["state"]
+        waiting = {"state": "starting", "reason": ""}
+        if not path.is_file():
+            return waiting
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+            db.row_factory = sqlite3.Row
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='desktop_session'").fetchone():
+                return waiting
+            row = db.execute("SELECT * FROM desktop_session WHERE session=?", (session,)).fetchone()
+            if not row:
+                return waiting
+            data = json.loads(row["details"])
+            data["state"] = row["state"]
+            # Older buttons reported a missing first-use profile as an order requiring review.
+            # Only classify a stopped, never-used installation. Preserve the recorded reason.
+            if data["state"] == "review" and data.get("account") == "" and (path.parent / "mt5-worker.stop").is_file():
+                profile = path.parent.parent / "demo-target.json"
+                if (data.get("reason") == f"Configure the demo login and full MT5 terminal64.exe path in {profile}"
+                        and not db.execute("SELECT 1 FROM signals LIMIT 1").fetchone()
+                        and not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='desktop_pending'").fetchone()):
+                    data["state"] = "stopped"
         if data["state"] in ("starting","running") and time.time() - row["heartbeat"] >= 30:
             data.update(state="review", reason="Worker heartbeat expired")
         return data

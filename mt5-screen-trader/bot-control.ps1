@@ -122,6 +122,21 @@ function Start-Trading {
         if ($LASTEXITCODE -ne 0 -or $tunnel -ne 'ready') { throw 'บอทเปิดอยู่ แต่ตรวจการเชื่อมต่อ TradingView ไม่สำเร็จ กรุณากด Stop แล้ว Start ใหม่' }
         return (Get-RunningText $status)
     }
+    $setup = Join-Path $PSScriptRoot 'first_run.py'
+    $profile = & $python -B $setup status
+    if ($LASTEXITCODE -ne 0 -or $profile -notin @('configured','unconfigured')) {
+        throw 'อ่านบัญชีที่ผูกไว้ไม่ได้ กรุณาตรวจไฟล์ trade-target.json หรือ demo-target.json ของการติดตั้งนี้'
+    }
+    if ($profile -eq 'unconfigured') {
+        # Keep other Starts out, but let Stop run while the owner is using MT5.
+        $mutex.ReleaseMutex()
+        $script:locked = $false
+        $result = & $python -B $setup setup
+        if ($LASTEXITCODE -ne 0) { throw 'ตั้งค่าบัญชีไม่สำเร็จ กรุณาตรวจ MT5 แล้วลองอีกครั้ง' }
+        if ($result -eq 'cancelled') { return 'ยกเลิกการผูกบัญชีแล้ว บอทยังหยุดอยู่' }
+        if ($result -ne 'bound') { throw 'ยังยืนยันผลการผูกบัญชีไม่ได้ กรุณาตรวจ MT5' }
+        return 'ผูกบัญชีเดโมแล้ว บอทยังหยุดอยู่ กด Start Bot อีกครั้งเมื่อพร้อมเทรด'
+    }
     if (!(Test-Path -LiteralPath (Join-Path $stateDir 'webhook-url.txt') -PathType Leaf)) {
         throw 'ยังไม่มี Webhook ของการติดตั้งนี้ กรุณาทำขั้นตอนเชื่อม TradingView ให้เสร็จก่อน'
     }
@@ -148,6 +163,9 @@ function Start-Trading {
             Start-Sleep -Milliseconds 400
         } while ([DateTime]::UtcNow -lt $deadline)
         $status = Get-SessionStatus $session
+        if ($status.reason -eq 'wrong account, server or account type') {
+            throw 'บัญชีที่เปิดใน MT5 ไม่ตรงกับบัญชีที่ผูกไว้ กรุณาสลับไปยังบัญชีที่ผูกไว้แล้วกด Start Bot อีกครั้ง'
+        }
         throw "เปิดบอทไม่สำเร็จ กรุณาตรวจบัญชีใน MT5 และการเชื่อมต่อ`n$($status.reason)"
     } catch {
         $cause = $_.Exception.Message
@@ -210,12 +228,19 @@ function Install-Buttons {
 }
 
 $mutex = [Threading.Mutex]::new($false,"Local\MT5ScreenTrader-Buttons-$userSid")
+$startMutex = $null
+$startLocked = $false
 $locked = $false
 $errorMessage = $null
 try {
     if (!(Test-Path -LiteralPath $python -PathType Leaf)) { throw 'ยังไม่พบ Python ของบอท กรุณาติดตั้งระบบให้เสร็จก่อน' }
     [void][IO.Directory]::CreateDirectory($stateDir)
     $observedStop = Get-LastStop
+    if ($Action -eq 'Start') {
+        $startMutex = [Threading.Mutex]::new($false,"Local\MT5ScreenTrader-Start-$userSid")
+        try { $startLocked = $startMutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $startLocked = $true }
+        if (!$startLocked) { throw 'ปุ่ม Start Bot กำลังทำงานอยู่ กรุณากลับไปที่หน้าต่างเดิม' }
+    }
     $waitMs = 0
     if ($Action -in @('Install','Stop')) {
         [IO.File]::WriteAllText($stopRequest, [guid]::NewGuid().ToString('N'))
@@ -242,6 +267,8 @@ try {
 finally {
     if ($locked) { $mutex.ReleaseMutex() }
     $mutex.Dispose()
+    if ($startLocked) { $startMutex.ReleaseMutex() }
+    if ($startMutex) { $startMutex.Dispose() }
 }
 if ($errorMessage) { $message = "ดำเนินการไม่สำเร็จ`n$errorMessage" }
 if (!$Quiet) {
