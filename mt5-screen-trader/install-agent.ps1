@@ -97,12 +97,16 @@ function Get-InstallationStatus {
     }
     $sessionPath = Join-Path $runtime 'receiver\desktop-session.txt'
     $desktopState = 'stopped'
+    $desktopDetails = $null
     if ($installed -and (Test-Path -LiteralPath $sessionPath -PathType Leaf)) {
         $session = [IO.File]::ReadAllText($sessionPath).Trim()
         $desktopState = 'unknown'
         if ($session -match '^[0-9a-f]{32}$') {
             $result = & $python -B (Join-Path $PSScriptRoot 'mt5_worker.py') desktop-status --session $session
-            if ($LASTEXITCODE -eq 0) { $desktopState = ($result | ConvertFrom-Json).state }
+            if ($LASTEXITCODE -eq 0) {
+                $desktopDetails = $result | ConvertFrom-Json
+                $desktopState = $desktopDetails.state
+            }
         }
     }
 
@@ -111,6 +115,10 @@ function Get-InstallationStatus {
         Startup = $startup
         CheckStartup = $checkStartup
         DesktopBotState = $desktopState
+        PreventingIdleSleep = ($desktopState -in @('running','clock-paused') -and $desktopDetails.idle_sleep_request -eq $true)
+        ClockOffsetSeconds = $desktopDetails.clock_offset_s
+        LastClockFault = $desktopDetails.last_clock_fault
+        WorkerReason = $desktopDetails.reason
         LastStartupRun = $taskInfo.LastRunTime
         LastStartupResult = $taskInfo.LastTaskResult
         ReceiverMode = $mode

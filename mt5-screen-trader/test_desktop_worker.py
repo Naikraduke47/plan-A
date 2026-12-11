@@ -7,13 +7,12 @@ import time
 import unittest
 from dataclasses import replace
 from datetime import datetime, timezone
-from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from demo_target import DemoTarget, read_trade_target
-from mt5_worker import desktop_signal, process, run_desktop
+from mt5_worker import process, run_desktop
 from receiver import SENDERS, application, route
 from signals import Journal
 
@@ -23,7 +22,7 @@ class DesktopTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.state = Path(tmp.name)
-        self.app = application(self.state, Decimal("0.10"))
+        self.app = application(self.state)
         self.route = route(self.state)
         self.journal = Journal(self.state / "alerts.sqlite3")
         self.target = DemoTarget(4567, self.state / "terminal64.exe")
@@ -54,9 +53,7 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.post(b), "duplicate")
         signal = self.journal.next("demo")
         self.assertEqual(signal.signal_id, "market@b")
-        self.assertEqual(desktop_signal(signal, self.target).lots, "0.01")
-        with self.assertRaisesRegex(ValueError, "limit"):
-            desktop_signal(signal, replace(self.target, account_type="real"))
+        self.assertEqual(signal.lots, "0.28")
         self.journal.restart()
         self.assertIsNone(self.journal.next("demo"))
         self.assertEqual(self.post(b), "duplicate")
@@ -85,15 +82,17 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(submitted)
         self.assertEqual(self.journal.recent()[0]["status"], "skipped")
 
-    def test_explicit_real_profile_has_no_effect_on_default_demo_rule(self):
+    def test_real_profile_retains_account_binding_when_legacy_lot_cap_is_removed(self):
         self.target.terminal.touch()
         profile = self.state / "trade-target.json"
         data = dict(login=42, server="Example-Real", symbol="GOLD", terminal=str(self.target.terminal),
                     account_type="real", max_lot="0.05")
         profile.write_text(json.dumps(data))
-        self.assertEqual(read_trade_target(profile).order_lots("0.04"), Decimal("0.04"))
-        self.assertEqual(self.target.order_lots("0.04"), Decimal("0.01"))
-        data["max_lot"] = "1.0"
+        old = read_trade_target(profile)
+        del data["max_lot"]
+        profile.write_text(json.dumps(data))
+        self.assertEqual(read_trade_target(profile), old)
+        data["account_type"] = "unknown"
         profile.write_text(json.dumps(data))
         with self.assertRaises(ValueError):
             read_trade_target(profile)
@@ -119,6 +118,7 @@ class DesktopTests(unittest.TestCase):
 
     def test_full_desktop_loop_starts_accepts_exactly_one_and_stops(self):
         import mt5_screen
+        self.enterContext(patch("trading_clock.reference_offset", return_value=0.5))
         stop = self.state / "mt5-worker.stop"
         feed_module = Mock()
         calls = 0
@@ -136,7 +136,7 @@ class DesktopTests(unittest.TestCase):
         feed_module.PendingFeed.return_value.poll.side_effect = poll
         broker, form = Mock(), Mock()
         broker.symbol = "XAUUSD"
-        broker.validate.return_value = (Mock(ask=3000, bid=2999.99), 0.01)
+        broker.validate.return_value = (Mock(ask=3001.50, bid=3001.49), 0.01)
         broker.confirm.return_value = "order=42 deal=24"
         form.click.side_effect = lambda s, before_dispatch: before_dispatch()
         with (patch.dict(sys.modules, planb_pending=feed_module),
@@ -148,15 +148,84 @@ class DesktopTests(unittest.TestCase):
             terminal.orders_get.return_value = ()
             run_desktop(self.state, self.session)
         self.assertEqual(form.click.call_count, 1)
-        self.assertEqual(form.click.call_args.args[0].lots, "0.01")
-        self.assertEqual(self.journal.recent()[0]["status"], "filled")
+        self.assertEqual(form.click.call_args.args[0].lots, "0.28")
+        row = self.journal.recent()[0]
+        self.assertEqual(row["status"], "filled")
+        self.assertIn("adverse_points=150 limit=150 ", row["note"])
         self.assertEqual(Journal.desktop_status(self.journal.path, self.session)["state"], "stopped")
+
+    def test_time_rejection_is_visible_and_cannot_arm_after_clock_correction(self):
+        message = self.text("clock-test", self.now + 76652)
+        self.assertEqual(self.post(message), "signal_in_future")
+        row = self.journal.recent()[0]
+        self.assertEqual(row["status"], "rejected")
+        self.assertIn("ahead by", row["note"])
+        with patch("signals.time.time", return_value=self.now + 76652):
+            self.assertEqual(self.post(message), "signal_in_future")
+        self.assertIsNone(self.journal.next("demo"))
+
+    def test_clock_pause_drops_queue_and_captures_signals_until_rearmed(self):
+        self.journal.desktop_update(self.session, self.now - 2, "running", {}, "demo")
+        self.assertEqual(self.post(self.text("before-pause", self.now)), "queued")
+        self.journal.desktop_update(self.session, self.now - 2, "clock-paused", {"reason":"offset"})
+        self.assertEqual(self.post(self.text("during-pause", self.now)), "recorded")
+        self.journal.desktop_update(self.session, self.now, "running", {}, "demo")
+        self.assertIsNone(self.journal.next("demo"))
+        self.assertEqual(self.post(self.text("after-pause", self.now + 0.1)), "queued")
+
+    def test_clock_fault_at_dispatch_pauses_then_only_new_signals_can_trade(self):
+        import mt5_screen
+        from trading_clock import TradingClock
+
+        clock = TradingClock()
+        self.enterContext(patch("trading_clock.reference_offset", return_value=0.1))
+        self.enterContext(patch("mt5_worker.TradingClock", return_value=clock))
+        self.enterContext(patch("demo_target.use_desktop_target", return_value=self.target))
+        terminal = self.enterContext(patch.object(mt5_screen, "mt5"))
+        terminal.positions_get.return_value = terminal.orders_get.return_value = ()
+        broker = self.enterContext(patch.object(mt5_screen, "DemoTerminal")).return_value
+        broker.validate.return_value = (Mock(bid=3000, ask=3000), 0.01)
+        broker.confirm.return_value = "order=2 deal=2"
+        form = self.enterContext(patch.object(mt5_screen, "OrderForm")).return_value
+        dispatched = []
+
+        def click(signal, before_dispatch):
+            if signal.signal_id.endswith("@first"):
+                clock.reason = "clock jumped at final check"
+            before_dispatch()
+            dispatched.append(signal.signal_id)
+
+        form.click.side_effect = click
+        waiting = []
+
+        def sleep(seconds):
+            if seconds == 0.5 and not waiting:
+                waiting.append(self.post(self.text("during", time.time())))
+                self.assertEqual(Journal.desktop_status(self.journal.path, self.session)["state"], "clock-paused")
+
+        self.enterContext(patch("mt5_worker.time.sleep", side_effect=sleep))
+        feed = self.enterContext(patch("planb_pending.PendingFeed"))
+        events = iter(["first", "new", None])
+
+        def poll(stopped):
+            key = next(events)
+            if key is None:
+                (self.state / "mt5-worker.stop").touch()
+            else:
+                self.assertEqual(self.post(self.text(key, time.time())), "queued")
+
+        feed.return_value.poll.side_effect = poll
+        run_desktop(self.state, self.session)
+        self.assertEqual(waiting, ["recorded"])
+        self.assertEqual(dispatched, ["market@new"])
+        self.assertEqual(feed.call_count, 2)
 
     def test_crash_at_submit_requires_same_pinned_account_and_actual_volume(self):
         self.journal.desktop_update(self.session, self.now - 1, "running", {}, "demo")
         self.post(self.text("crash", self.now))
         original = self.journal.next("demo")
-        effective = desktop_signal(original, self.target)
+        # A prior-version session submitted 0.01 even when the alert requested more.
+        effective = replace(original, lots="0.01")
         self.journal.submit_desktop(effective, self.target, "dispatch authorized")
         self.journal.restart()
         self.assertEqual(self.journal.uncertain(), [original])

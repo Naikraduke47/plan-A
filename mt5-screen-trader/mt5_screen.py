@@ -25,6 +25,20 @@ def ensure(ok, message):
         raise ValueError(message)
 
 
+def validate_volume(info, lots):
+    minimum, maximum, step = map(dec, (info.volume_min, info.volume_max, info.volume_step))
+    ensure(step > 0 and lots > 0 and minimum <= lots <= maximum and (lots - minimum) % step == 0,
+           f"invalid broker volume {lots} (min {minimum}, max {maximum}, step {step})")
+
+
+def summary_volume(text, symbol):
+    # MT5 can group contract units in thousands in the English order dialog.
+    match = re.fullmatch(r"([0-9]+|[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,3}(?: [0-9]{3})+)"
+                         r"(\.[0-9]+)?\s+" + re.escape(symbol), text.strip().replace("\xa0", " "))
+    if match:
+        return dec(match[1].replace(",", "").replace(" ", "") + (match[2] or ""))
+
+
 def windows():
     handles = []
     win32gui.EnumWindows(lambda hwnd, _: handles.append(hwnd), None)
@@ -100,9 +114,7 @@ class DemoTerminal:
         ensure(mt5.positions_get(symbol=self.symbol) == () and mt5.orders_get(symbol=self.symbol) == (),
                "existing GOLD position/order or query failed")
         lots, sl, tp = map(dec, (signal.lots, signal.sl, signal.tp))
-        step, minimum = dec(info.volume_step), dec(info.volume_min)
-        ensure(step > 0 and minimum <= lots <= min(local_target().max_lot, dec(info.volume_max))
-               and (lots - minimum) % step == 0, "invalid lot size or step")
+        validate_volume(info, lots)
         size = dec(info.trade_tick_size)
         ensure(size > 0 and sl > 0 and tp > 0 and sl % size == 0 and tp % size == 0,
                "protective prices off tick grid")
@@ -296,10 +308,10 @@ class OrderForm:
         span = abs(dec(signal.tp) - dec(signal.sl)) / dec(info.point)
         deadline = time.monotonic() + 2
         while True:
-            volume = self.summaries["lots"].window_text().split()
+            volume = summary_volume(self.summaries["lots"].window_text(), self.symbol)
             readings = [re.match(r"^([\d, ]+)\s+points?\b", self.summaries[k].window_text().strip())
                         for k in ("sl", "tp")]
-            if len(volume) == 2 and volume[1] == self.symbol and dec(volume[0]) == units and all(readings):
+            if volume == units and all(readings):
                 points = [int(r[1].replace(",", "").replace(" ", "")) for r in readings]
                 if min(points) > 0 and abs(sum(points) - span) <= 2:
                     return

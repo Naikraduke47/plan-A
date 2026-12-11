@@ -12,6 +12,18 @@ from decimal import Decimal, InvalidOperation
 MAX_AGE = 60
 
 
+class SignalTimeError(ValueError):
+    pass
+
+
+def check_signal_time(sent):
+    age = time.time() - sent
+    if age < -5:
+        raise SignalTimeError(f"signal_in_future: ahead by {-age:.3f}s (limit 5s)")
+    if age > MAX_AGE:
+        raise SignalTimeError(f"signal_expired: age {age:.3f}s (limit {MAX_AGE}s)")
+
+
 def number(value):
     if isinstance(value, bool) or not isinstance(value, (str, int, float, Decimal)):
         raise ValueError("expected a decimal number")
@@ -43,11 +55,10 @@ class Signal:
         return "tv-" + hashlib.sha256(self.signal_id.encode()).hexdigest()[:20]
 
     def fresh(self):
-        if not -5 <= time.time() - self.sent <= MAX_AGE:
-            raise ValueError("expired signal or timestamp in the future")
+        check_signal_time(self.sent)
 
     @classmethod
-    def parse(cls, data, symbol, max_lot):
+    def parse(cls, data, symbol):
         keys = {"signal_id", "symbol", "side", "sent_at", "lots", "sl", "tp"}
         if not isinstance(data, dict) or set(data) not in (keys, keys | {"entry"}):
             raise ValueError("required fields: " + ", ".join(sorted(keys)))
@@ -62,8 +73,8 @@ class Signal:
         if sent.tzinfo is None:
             raise ValueError("sent_at needs a timezone")
         lots, sl, tp = (number(data[k]) for k in ("lots", "sl", "tp"))
-        if lots > max_lot or (sl >= tp if data["side"] == "BUY" else tp >= sl):
-            raise ValueError("lot limit or protective price order invalid")
+        if (data["side"] == "BUY" and sl >= tp) or (data["side"] == "SELL" and tp >= sl):
+            raise ValueError("invalid protective price order")
         entry = number(data["entry"]) if "entry" in data else None
         if entry is not None and not min(sl, tp) < entry < max(sl, tp):
             raise ValueError("entry reference must be between SL and TP")
@@ -118,6 +129,8 @@ class Journal:
             db.execute("BEGIN IMMEDIATE")
             db.execute("INSERT OR REPLACE INTO desktop_session VALUES(1,?,?,?,?,?)",
                        (session, started, now, state, json.dumps(details)))
+            if state == "clock-paused":
+                db.execute("UPDATE signals SET status='skipped',note='clock verification interrupted session',updated=? WHERE status='queued'", (now,))
             db.execute("INSERT OR REPLACE INTO worker VALUES(1,?,?)", (worker_mode, now + 30))
             db.commit()
 
@@ -143,7 +156,7 @@ class Journal:
                         and not db.execute("SELECT 1 FROM signals LIMIT 1").fetchone()
                         and not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='desktop_pending'").fetchone()):
                     data["state"] = "stopped"
-        if data["state"] in ("starting","running") and time.time() - row["heartbeat"] >= 30:
+        if data["state"] in ("starting","running","clock-paused") and not -2 <= time.time() - row["heartbeat"] < 30:
             data.update(state="review", reason="Worker heartbeat expired")
         return data
 
@@ -155,9 +168,10 @@ class Journal:
 
     @staticmethod
     def worker_mode(db):
-        row = db.execute("""SELECT mode FROM worker WHERE id=1 AND expires>?
+        now = time.time()
+        row = db.execute("""SELECT mode FROM worker WHERE id=1 AND expires>? AND expires<=?
                          AND NOT EXISTS (SELECT 1 FROM signals WHERE status='uncertain')""",
-                         (time.time(),)).fetchone()
+                         (now, now + 32)).fetchone()
         return row["mode"] if row else "capture"
 
     def connect(self):
@@ -179,8 +193,16 @@ class Journal:
             if row:
                 if body != row["payload"]:
                     raise FileExistsError("signal_id already used with different data")
+                if row["status"] == "rejected":
+                    raise SignalTimeError(row["note"])
                 return "duplicate", row["mode"]
-            signal.fresh()
+            try:
+                signal.fresh()
+            except SignalTimeError as exc:
+                db.execute("INSERT INTO signals VALUES(?,?,'capture','rejected',?,?)",
+                           (signal.signal_id, body, str(exc), time.time()))
+                db.commit()
+                raise
             if mode in ("worker","desktop"):
                 session = db.execute("SELECT started,state FROM desktop_session WHERE id=1").fetchone()
                 if mode == "desktop" and (not session or session["state"] != "running"):

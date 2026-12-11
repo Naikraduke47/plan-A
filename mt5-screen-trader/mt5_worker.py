@@ -4,13 +4,13 @@ import json
 import msvcrt
 import re
 import time
-from contextlib import contextmanager
-from dataclasses import replace
-from decimal import Decimal
+from contextlib import ExitStack, contextmanager
 
-from entry_price import EntryPrice, points_limit
+from entry_price import DEFAULT_MAX_ADVERSE_POINTS, EntryPrice, points_limit
 from receiver import STATE
 from signals import Journal
+from trading_clock import ClockError, TradingClock
+from windows_power import prevent_idle_sleep
 
 
 @contextmanager
@@ -30,7 +30,7 @@ def worker_lock(state):
 
 
 def process(journal, signal, mode, broker, form_factory, stopped, confirm_seconds=8,
-            max_adverse_points=None, desktop_target=None):
+            max_adverse_points=None, desktop_target=None, clock_check=None):
     phase, form = "preparing", None
     price_note = ""
 
@@ -53,6 +53,8 @@ def process(journal, signal, mode, broker, form_factory, stopped, confirm_second
         signal.fresh()
         if stopped():
             raise ValueError("worker stopped")
+        if clock_check is not None:
+            clock_check()
         if desktop_target:
             journal.submit_desktop(signal, desktop_target, signal.tag + " " + price_note)
         else:
@@ -84,7 +86,7 @@ def process(journal, signal, mode, broker, form_factory, stopped, confirm_second
             return
         if mode not in ("demo","live"):
             raise ValueError("unsupported mode")
-        if max_adverse_points is None and desktop_target is None:
+        if max_adverse_points is None and desktop_target is None and clock_check is None:
             journal.mark(signal.signal_id, phase, "submitting", signal.tag)
             phase = "submitting"
             form.click(signal)
@@ -118,13 +120,14 @@ def process(journal, signal, mode, broker, form_factory, stopped, confirm_second
 
 def run(state, mode, max_adverse_points=None):
     from mt5_screen import DemoTerminal, OrderForm, mt5
-    with worker_lock(state):
+    with worker_lock(state), prevent_idle_sleep():
         stop = state / "mt5-worker.stop"
         stop.unlink(missing_ok=True)
         journal = Journal(state / "alerts.sqlite3")
         journal.restart()
         try:
             broker = DemoTerminal()
+            clock = TradingClock() if mode == "demo" else None
             renew_at = 0
             while not stop.exists():
                 unresolved = journal.uncertain()
@@ -142,12 +145,17 @@ def run(state, mode, max_adverse_points=None):
                     time.sleep(1)
                     continue
                 if time.monotonic() >= renew_at:
+                    if clock:
+                        if clock.reason:
+                            clock.verify()
+                        else:
+                            clock.check(refresh=True)
                     journal.announce(mode)
                     renew_at = time.monotonic() + 4
                 signal = journal.next(mode)
                 if signal:
                     process(journal, signal, mode, broker, OrderForm, stop.exists,
-                            max_adverse_points=max_adverse_points)
+                            max_adverse_points=max_adverse_points, clock_check=clock.check if clock else None)
                 else:
                     time.sleep(0.35)
         finally:
@@ -155,18 +163,12 @@ def run(state, mode, max_adverse_points=None):
             mt5.shutdown()
 
 
-def desktop_signal(signal, target):
-    if signal.signal_id.startswith("market@"):
-        return replace(signal, lots=str(target.order_lots(signal.lots)))
-    return signal
-
-
 def run_desktop(state, session):
     from demo_target import use_desktop_target
     from mt5_screen import DemoTerminal, OrderForm, mt5
     from planb_pending import PendingFeed
 
-    with worker_lock(state):
+    with worker_lock(state), ExitStack() as resources:
         stop = state / "mt5-worker.stop"
         journal = Journal(state / "alerts.sqlite3")
         journal.restart()
@@ -179,7 +181,11 @@ def run_desktop(state, session):
         try:
             if stop.exists():
                 return
+            resources.enter_context(prevent_idle_sleep())
+            details["idle_sleep_request"] = True
             target = use_desktop_target()
+            clock = TradingClock()
+            clock.verify()
             details.update(account="****" + str(target.login)[-4:], server=target.server,
                            account_type=target.account_type)
             broker = DemoTerminal()
@@ -197,28 +203,57 @@ def run_desktop(state, session):
             started = time.time()
             feed = PendingFeed(journal, broker, started)
             renew_at = 0
+            paused = False
+
+            def stopped():
+                if stop.exists():
+                    return True
+                clock.check()
+                return False
+
             while not stop.exists():
+                try:
+                    if paused:
+                        clock.verify()
+                        started = time.time()
+                        feed = PendingFeed(journal, broker, started)
+                        details["reason"] = ""
+                        renew_at = 0
+                        paused = False
+                    else:
+                        clock.check(refresh=True)
+                except ClockError as exc:
+                    details["reason"] = details["last_clock_fault"] = str(exc)
+                    journal.desktop_update(session, started, "clock-paused", details)
+                    paused = True
+                    for _ in range(20):
+                        if stop.exists():
+                            break
+                        time.sleep(0.5)
+                    continue
                 if time.monotonic() >= renew_at:
                     terminal = mt5.terminal_info()
                     if not terminal or not terminal.connected:
                         broker.connect()
                     broker.account()
+                    details["clock_offset_s"] = clock.offset
                     journal.desktop_update(session, started, "running", details, mode)
                     renew_at = time.monotonic() + 4
-                feed.poll(stop.exists)
+                try:
+                    feed.poll(stopped)
+                except ClockError:
+                    # check() latches its fault until the loop has disarmed ingress.
+                    continue
+                if clock.reason:
+                    continue
                 if stop.exists():
                     break
                 signal = journal.next(mode)
                 if not signal:
                     time.sleep(0.25)
                     continue
-                try:
-                    signal = desktop_signal(signal, target)
-                except ValueError as exc:
-                    journal.mark(signal.signal_id, "preparing", "skipped", str(exc))
-                    continue
-                process(journal, signal, mode, broker, OrderForm, stop.exists,
-                        max_adverse_points=Decimal("100") if signal.entry else None, desktop_target=target)
+                process(journal, signal, mode, broker, OrderForm, stopped,
+                        max_adverse_points=DEFAULT_MAX_ADVERSE_POINTS if signal.entry else None, desktop_target=target)
                 if journal.uncertain():
                     final_state = "review"
                     raise ValueError("Check MT5 history for an unconfirmed submission")
@@ -227,6 +262,7 @@ def run_desktop(state, session):
             final_state = "review"
             raise
         finally:
+            details["idle_sleep_request"] = False
             journal.desktop_update(session, started, final_state, details)
             try:
                 if broker:

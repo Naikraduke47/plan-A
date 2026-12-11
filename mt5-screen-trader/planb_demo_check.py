@@ -8,7 +8,7 @@ from decimal import Decimal
 
 import planb
 from demo_target import local_target
-from mt5_screen import DemoTerminal, ensure, mt5
+from mt5_screen import DemoTerminal, ensure, mt5, validate_volume
 from receiver import STATE
 from signals import Journal, number
 
@@ -48,6 +48,7 @@ def pending_request(broker, event, received, lots):
     expiry = expiry_utc(event["expires_thai"], received, now)
     info = mt5.symbol_info(broker.symbol)
     ensure(info and info.trade_mode == mt5.SYMBOL_TRADE_MODE_FULL, "symbol unavailable")
+    validate_volume(info, lots)
     entry, sl, tp = (number(event[k]) for k in ("entry", "sl", "tp"))
     buy = event["side"] == "BUY"
     tick_size = Decimal(str(info.trade_tick_size))

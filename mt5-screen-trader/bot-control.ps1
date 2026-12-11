@@ -116,6 +116,9 @@ function Stop-Trading {
 
 function Start-Trading {
     $status = Get-SessionStatus (Get-DesktopSession)
+    if ($status.state -eq 'clock-paused' -and !(Test-Path -LiteralPath $stopFile)) {
+        return "บอทพักการส่งออเดอร์และกำลังตรวจเวลาใหม่`n$($status.reason)"
+    }
     if ($status.state -eq 'running' -and !(Test-Path -LiteralPath $stopFile)) {
         $mode = if ($status.account_type -eq 'real') { 'live' } else { 'demo' }
         $tunnel = & $python -B (Join-Path $PSScriptRoot 'receiver.py') check-tunnel --mode $mode
@@ -153,7 +156,7 @@ function Start-Trading {
         [IO.File]::WriteAllText($sessionFile, $session)
         $argsText = '-B "{0}" desktop --session {1}' -f $worker, $session
         $process = Start-Process -FilePath $python -ArgumentList $argsText -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -PassThru
-        $deadline = [DateTime]::UtcNow.AddSeconds(45)
+        $startupTimer = [Diagnostics.Stopwatch]::StartNew()
         do {
             $status = Get-SessionStatus $session
             if ($status.state -eq 'running' -and !$process.HasExited -and !(Test-Path -LiteralPath $stopFile)) {
@@ -161,7 +164,7 @@ function Start-Trading {
             }
             if ($process.HasExited -or $status.state -eq 'review' -or (Test-Path -LiteralPath $stopFile)) { break }
             Start-Sleep -Milliseconds 400
-        } while ([DateTime]::UtcNow -lt $deadline)
+        } while ($startupTimer.Elapsed.TotalSeconds -lt 45)
         $status = Get-SessionStatus $session
         if ($status.reason -eq 'wrong account, server or account type') {
             throw 'บัญชีที่เปิดใน MT5 ไม่ตรงกับบัญชีที่ผูกไว้ กรุณาสลับไปยังบัญชีที่ผูกไว้แล้วกด Start Bot อีกครั้ง'

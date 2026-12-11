@@ -6,7 +6,6 @@ import re
 import unittest
 from contextlib import closing
 from datetime import datetime, timezone
-from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -27,11 +26,11 @@ def same_bar(*events):
 
 BUY_FILLED = observation(
     "FILLED", side="BUY", entry="2650.20", sl="2645.20", tp="2655.20",
-    lots="0.6", over_limit=True,
+    lots="0.6",
 )
 SELL_FILLED = observation(
     "FILLED", side="SELL", entry="2649.80", sl="2654.80", tp="2644.80",
-    lots="0.6", over_limit=True,
+    lots="0.6",
 )
 BREAKEVEN = observation("BREAKEVEN", reached_r="0.7", move_sl_to="2650.20")
 BREAKEVEN_HIT = observation("BREAKEVEN_HIT", closed="2650.20", result_r="0.00")
@@ -65,7 +64,7 @@ class PlanBExampleTests(unittest.TestCase):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         state = Path(folder.name)
-        self.app = receiver.application(state, Decimal("0.10"))
+        self.app = receiver.application(state)
         self.path = receiver.route(state)
         self.journal = Journal(state / "alerts.sqlite3")
         # A demo worker lease is active in SQLite, but no worker process is started.

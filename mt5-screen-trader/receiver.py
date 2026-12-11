@@ -6,17 +6,15 @@ import os
 import re
 import secrets
 import sqlite3
-import time
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
-from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, build_opener, urlopen
 
 import planb
-from signals import Journal, MAX_AGE, Signal, number
+from signals import Journal, Signal, SignalTimeError, check_signal_time
 
 STATE = Path(os.environ["LOCALAPPDATA"]) / "MT5ScreenTrader" / "receiver"
 PORT = 8765
@@ -60,8 +58,7 @@ class Probe:
         return cls(obj["signal_id"], stamp.timestamp())
 
     def fresh(self):
-        if not -5 <= time.time() - self.sent <= MAX_AGE:
-            raise ValueError("expired signal or timestamp in the future")
+        check_signal_time(self.sent)
 
 
 def unique_keys(pairs):
@@ -84,10 +81,13 @@ def reply(start, status, result, mode="record-only"):
     return [body]
 
 
-def application(state, max_lot):
+def application(state):
     private_path = route(state).encode()
     journal = Journal(state / "alerts.sqlite3")
     planb.initialize(journal)
+    with closing(journal.connect()) as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS webhook_rejections (
+            id INTEGER PRIMARY KEY, received_utc REAL NOT NULL, reason TEXT NOT NULL)""")
 
     def handle(env, start):
         path = env.get("PATH_INFO", "")
@@ -111,25 +111,37 @@ def application(state, max_lot):
             body = env["wsgi.input"].read(size).decode("utf-8-sig")
             obj = json.loads(body, object_pairs_hook=unique_keys) if media == "application/json" else body
             if isinstance(obj, str):
-                order_test = planb.parse_order_test(obj, SYMBOL, max_lot)
+                order_test = planb.parse_order_test(obj, SYMBOL)
                 if order_test is not None:
                     outcome, _ = journal.receipt(order_test, "capture")
                     return reply(start, "200 OK", "planb_test_" + outcome)
-                market_alert = planb.parse_market_alert(obj, SYMBOL, max_lot)
+                market_alert = planb.parse_market_alert(obj, SYMBOL)
                 if market_alert is not None:
                     outcome, mode = journal.receipt(market_alert, "desktop")
                     return reply(start, "200 OK", outcome, "record-only" if mode == "capture" else mode)
-                observed = planb.parse_message(obj, max_lot)
+                observed = planb.parse_message(obj)
                 planb.record(journal, observed)
                 return reply(start, "200 OK", "planb_observed_" + observed["stage"].lower())
             if not isinstance(obj, dict):
                 raise ValueError("expected a JSON object")
-            event = Probe.parse(obj) if obj.get("event") == "TEST" else Signal.parse(obj, SYMBOL, max_lot)
+            event = Probe.parse(obj) if obj.get("event") == "TEST" else Signal.parse(obj, SYMBOL)
             outcome, mode = journal.receipt(event, "capture" if isinstance(event, Probe) else "worker")
         except FileExistsError:
             return reply(start, "409 Conflict", "signal_id already used with different data")
+        except SignalTimeError as exc:
+            return reply(start, "400 Bad Request", str(exc).split(":")[0])
         except (ValueError, OverflowError, OSError, RecursionError):
-            return reply(start, "400 Bad Request", "invalid or expired message")
+            # Never retain malformed request bodies, URLs or unvalidated IDs.
+            try:
+                with closing(journal.connect()) as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    db.execute("INSERT INTO webhook_rejections(received_utc,reason) VALUES(?,?)",
+                               (datetime.now().timestamp(), "invalid_message"))
+                    db.execute("DELETE FROM webhook_rejections WHERE id <= (SELECT MAX(id)-200 FROM webhook_rejections)")
+                    db.commit()
+            except sqlite3.Error:
+                return reply(start, "503 Service Unavailable", "storage unavailable")
+            return reply(start, "400 Bad Request", "invalid_message")
         except sqlite3.Error:
             return reply(start, "503 Service Unavailable", "storage unavailable")
         return reply(start, "200 OK", outcome, "record-only" if mode == "capture" else mode)
@@ -194,7 +206,6 @@ def check_tunnel(state, mode="record-only"):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("serve", "url", "status", "planb-status", "check-tunnel"))
-    parser.add_argument("--max-lot", type=number, default=Decimal("0.10"))
     parser.add_argument("--verify-https", action="store_true", help="Check public record-only health before saving the URL")
     parser.add_argument("--mode", choices=("record-only", "demo", "live"), default="record-only",
                         help="expected receiver mode for check-tunnel")
@@ -218,7 +229,7 @@ def main():
             print(received, "observed", row["event_json"])
     else:
         from waitress import serve
-        serve(application(STATE, args.max_lot), host="127.0.0.1", port=PORT,
+        serve(application(STATE), host="127.0.0.1", port=PORT,
               trusted_proxy="127.0.0.1", trusted_proxy_count=1,
               trusted_proxy_headers={"x-forwarded-for", "x-forwarded-proto"},
               max_request_body_size=8192, max_request_header_size=16384,

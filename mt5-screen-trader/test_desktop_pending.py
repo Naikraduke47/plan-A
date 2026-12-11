@@ -42,8 +42,16 @@ class PendingSessionTests(unittest.TestCase):
             planb.record(self.journal, event)
         self.feed.poll(lambda: False)
         self.click.assert_called_once()
-        self.assertEqual(self.request.call_args.args[-1], Decimal("0.01"))
+        self.assertEqual(self.request.call_args.args[-1], Decimal("0.28"))
+        self.assertEqual(self.form.setup_stop.call_args.args[0].lots, "0.28")
         self.assertEqual(self.status(), ["placed"])
+
+    def test_invalid_prep_lots_skip_without_opening_form(self):
+        planb.record(self.journal, dict(self.event, lots="0"))
+        self.feed.poll(lambda: False)
+        self.request.assert_not_called()
+        self.click.assert_not_called()
+        self.assertEqual(self.status(), ["skipped"])
 
     def test_stop_at_last_check_and_restart_never_submit_old_prep(self):
         planb.record(self.journal, self.event)

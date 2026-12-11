@@ -23,7 +23,7 @@ class PlanBPendingCheckTests(TestCase):
         broker = Mock(symbol="XAUUSD")
         broker.quote.return_value = SimpleNamespace(time=now + 7200, bid=3701, ask=3702)
         info = SimpleNamespace(trade_mode=check.mt5.SYMBOL_TRADE_MODE_FULL, trade_tick_size=.01,
-                               point=.01, trade_stops_level=10)
+                               point=.01, trade_stops_level=10, volume_min=.01, volume_max=100, volume_step=.01)
         with patch.object(check, "local_target", return_value=SimpleNamespace(server="InterStellarFinancial-Demo")), \
              patch.object(check.time, "time", return_value=now), \
              patch.object(check.mt5, "positions_get", return_value=()), \
