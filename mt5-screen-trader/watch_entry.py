@@ -64,14 +64,14 @@ def main():
     if args.seconds <= 0:
         parser.error("--seconds must be positive")
 
-    from mt5_screen import DemoTerminal, SYMBOL, mt5
+    from mt5_screen import DemoTerminal, mt5
     from receiver import STATE
 
     def quote():
         broker.account()
         # Observe a new tick for this sample even if the preceding alert was hours ago.
         tick = broker.quote(wait=2, require_new=True)
-        info = mt5.symbol_info(SYMBOL)
+        info = mt5.symbol_info(broker.symbol)
         if not info:
             raise ValueError("broker symbol unavailable")
         return tick.bid, tick.ask, info.point

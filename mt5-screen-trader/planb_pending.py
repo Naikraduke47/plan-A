@@ -1,0 +1,192 @@
+"""Handle fresh M3 PREP alerts in a user-started session, with broker-side expiration."""
+from contextlib import closing
+from dataclasses import replace
+from datetime import datetime, timezone
+import json
+import time
+
+from pywinauto.controls.win32_controls import ComboBoxWrapper
+import win32con
+import win32gui
+
+import planb
+from demo_target import local_target
+from mt5_screen import OrderForm, Desktop, dec, ensure, mt5
+from planb_demo_check import BAR_SECONDS, expiry_utc, pending_request
+from signals import Signal
+
+
+class StopForm(OrderForm):
+    def setup_stop(self, signal, expiration):
+        dlg = Desktop(backend="uia").window(handle=self.dialog)
+        self.guard()
+        dlg.child_window(auto_id="11118", title="Stop Order", control_type="Button").wrapper_object().invoke()
+        self.controls["entry"] = dlg.child_window(auto_id="10424", control_type="Edit").wrapper_object()
+        self.limit_price = dlg.child_window(auto_id="10342", control_type="Edit").wrapper_object()
+        self.expiration_box = ComboBoxWrapper(dlg.child_window(auto_id="10360", control_type="ComboBox").wrapper_object().handle)
+        ensure("Specified" in self.expiration_box.item_texts(), "broker does not offer specified expiration")
+        self.expiration_box.select("Specified")
+        self.date_field = dlg.child_window(auto_id="10363", class_name="MQDateTimeCtrlEx").wrapper_object()
+        self.change_expiration(expiration)
+        self.write_field("entry", signal.entry)
+        self.fill(signal)
+        cid, label = (11135, "Buy") if signal.side == "BUY" else (11134, "Sell")
+        self.submit = dlg.child_window(auto_id=str(cid), title=label, control_type="Button").wrapper_object().handle
+        self.submit_id, self.label = cid, label
+        # Commit the final edit, then verify the independently rendered order parameters.
+        self.focus(self.controls["entry"].handle)
+
+    def focus(self, hwnd):
+        win32gui.SendMessageTimeout(self.dialog, win32con.WM_NEXTDLGCTL, hwnd, 1, win32con.SMTO_ABORTIFHUNG, 1000)
+
+    def change_expiration(self, expiration):
+        target = datetime.fromtimestamp(expiration, timezone.utc).replace(tzinfo=None)
+        field = self.date_field
+        self.focus(field.handle)
+
+        def press(key):
+            for message in (win32con.WM_KEYDOWN, win32con.WM_KEYUP):
+                win32gui.SendMessageTimeout(field.handle, message, key, 1, win32con.SMTO_ABORTIFHUNG, 500)
+
+        def parts():
+            date = datetime.strptime(field.window_text(), "%d.%m.%y %H:%M")
+            return [date.year, date.month, date.day, date.hour, date.minute]
+
+        wanted = [target.year, target.month, target.day, target.hour, target.minute]
+        # This is MT5's segmented date control. Determine the selected part from its
+        # displayed change instead of depending on its initial caret position or locale order.
+        for _ in range(10):
+            before = parts()
+            if before == wanted:
+                return
+            press(win32con.VK_UP)
+            after = parts()
+            press(win32con.VK_DOWN)
+            ensure(parts() == before, "expiration control did not reverse selection")
+            changed = [i for i in range(5) if before[i] != after[i]]
+            if len(changed) == 1:
+                i = changed[0]
+                diff = wanted[i] - before[i]
+                ensure(abs(diff) < 60, "unexpected default expiration")
+                for _ in range(abs(diff)):
+                    press(win32con.VK_UP if diff > 0 else win32con.VK_DOWN)
+            press(win32con.VK_RIGHT)
+        ensure(parts() == wanted, "expiration readback differs")
+
+    def verify_stop(self, signal, expiration):
+        self.guard()
+        ensure(self.controls["entry"].is_enabled() and self.controls["entry"].is_visible()
+               and not self.limit_price.is_enabled(), "unexpected pending order type")
+        ensure(self.expiration_box.selected_text() == "Specified" and self.date_field.is_enabled()
+               and self.date_field.window_text() == datetime.fromtimestamp(expiration, timezone.utc).strftime("%d.%m.%y %H:%M"),
+               "pending expiration readback differs")
+        for key in ("entry", "lots", "sl", "tp"):
+            ensure(dec(self.controls[key].get_value()) == dec(getattr(signal, key)), f"pending {key} readback differs")
+        ensure(self.controls["tag"].get_value() == signal.tag, "comment readback differs")
+        ensure(win32gui.IsChild(self.dialog, self.submit) and win32gui.GetDlgCtrlID(self.submit) == self.submit_id
+               and win32gui.GetWindowText(self.submit) == self.label and win32gui.IsWindowVisible(self.submit)
+               and win32gui.IsWindowEnabled(self.submit), "wrong or disabled stop button")
+
+
+def matching_order(broker, tag, req):
+    broker.account()
+    active = mt5.orders_get(symbol=broker.symbol)
+    history = mt5.history_orders_get(req["expiration"] - 86400, req["expiration"] + 86400, group=broker.symbol)
+    if active is None or history is None:
+        return None
+    matches = {order.ticket: order for order in (*history, *active) if order.comment == tag}
+    if len(matches) != 1:
+        return None
+    order, = matches.values()
+    if (order.symbol == req["symbol"] and order.type == req["type"] and order.type_time == req["type_time"]
+            and order.time_expiration == req["expiration"] and order.state in (mt5.ORDER_STATE_PLACED,
+                mt5.ORDER_STATE_FILLED, mt5.ORDER_STATE_PARTIAL, mt5.ORDER_STATE_EXPIRED, mt5.ORDER_STATE_CANCELED)
+            and all(dec(actual) == dec(req[name]) for name, actual in (
+                ("volume", order.volume_initial), ("price", order.price_open), ("sl", order.sl), ("tp", order.tp)))):
+        return order.ticket
+    return None
+
+
+class PendingFeed:
+    def __init__(self, journal, broker, started):
+        self.journal, self.broker, self.started = journal, broker, started
+        self.account_key = local_target().identity
+        planb.initialize(journal)
+        with closing(journal.connect()) as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS desktop_pending (
+                tag TEXT PRIMARY KEY, account_key TEXT NOT NULL, receipt INTEGER NOT NULL,
+                status TEXT NOT NULL, request TEXT NOT NULL, note TEXT NOT NULL)""")
+            self.cursor = db.execute("SELECT COALESCE(MAX(id),0) FROM planb_receipts WHERE received_utc<?", (started,)).fetchone()[0]
+            for row in db.execute("SELECT * FROM desktop_pending WHERE status='submitting'"):
+                if row["account_key"] != self.account_key:
+                    raise RuntimeError(f"Check the original MT5 account for pending order {row['tag']}")
+                ticket = matching_order(broker, row["tag"], json.loads(row["request"]))
+                if not ticket:
+                    raise RuntimeError(f"Check MT5 history for unconfirmed pending order {row['tag']}")
+                db.execute("UPDATE desktop_pending SET status='placed',note=? WHERE tag=?", (str(ticket), row["tag"]))
+
+    def poll(self, stopped):
+        with closing(self.journal.connect()) as db:
+            rows = db.execute("SELECT * FROM planb_receipts WHERE id>? ORDER BY id LIMIT 16", (self.cursor,)).fetchall()
+            for row in rows:
+                if stopped():
+                    return
+                self.cursor = row["id"]
+                event = json.loads(row["event_json"])
+                if event["stage"] == "PREP" and row["received_utc"] >= self.started:
+                    self.prepare(db, row, event, stopped)
+
+    def prepare(self, db, row, event, stopped):
+        received = row["received_utc"]
+        # A single M3 setup per pinned symbol and bar. Retries and conflicting
+        # messages for the same bar cannot submit a second pending order.
+        bar = int(received) // BAR_SECONDS * BAR_SECONDS
+        if bar < self.started:
+            return
+        key = f"pending@{self.account_key}/{bar}"
+        signal = Signal(key, "GOLD", event["side"], received, "", event["sl"], event["tp"], event["entry"])
+        # Validate the embedded time before reserving the slot for this bar.
+        try:
+            expiry_utc(event["expires_thai"], received, time.time())
+        except ValueError:
+            return
+        tag = signal.tag
+        if db.execute("INSERT OR IGNORE INTO desktop_pending VALUES(?,?,?,'preparing','{}','')",
+                      (tag, self.account_key, row["id"])).rowcount != 1:
+            return
+        form, dispatched = None, False
+        try:
+            lots = local_target().order_lots(event["lots"])
+            signal = replace(signal, lots=str(lots))
+            req = pending_request(self.broker, event, received, lots)
+            checked = mt5.order_check(req)
+            ensure(checked and checked.retcode == 0, "broker pending preflight rejected")
+            ensure(not stopped(), "worker stopped")
+            form = StopForm()
+            form.open()
+            form.setup_stop(signal, req["expiration"])
+            form.verify_stop(signal, req["expiration"])
+            ensure(pending_request(self.broker, event, received, lots) == req, "pending conditions changed")
+            form.verify_stop(signal, req["expiration"])
+            self.broker.account()
+            ensure(not stopped(), "worker stopped")
+            db.execute("UPDATE desktop_pending SET status='submitting',request=? WHERE tag=?", (json.dumps(req), tag))
+            ensure(not stopped(), "worker stopped")
+            dispatched = True
+            win32gui.SendMessageTimeout(form.submit, win32con.BM_CLICK, 0, 0, win32con.SMTO_ABORTIFHUNG, 1500)
+            deadline = time.monotonic() + 8
+            while True:
+                ticket = matching_order(self.broker, tag, req)
+                if ticket:
+                    db.execute("UPDATE desktop_pending SET status='placed',note=? WHERE tag=?", (str(ticket), tag))
+                    form.close_receipt(ticket)
+                    return
+                if time.monotonic() >= deadline:
+                    raise ValueError("pending order not confirmed by broker")
+                time.sleep(0.2)
+        except Exception as exc:
+            if dispatched:
+                raise RuntimeError(f"Check MT5 for pending order {tag}: {exc}") from exc
+            db.execute("UPDATE desktop_pending SET status='skipped',note=? WHERE tag=?", (str(exc), tag))
+            if form:
+                form.cancel()

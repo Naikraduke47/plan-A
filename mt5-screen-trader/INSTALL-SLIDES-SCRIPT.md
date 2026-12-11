@@ -108,7 +108,7 @@ $botPython = Join-Path $env:LOCALAPPDATA 'MT5ScreenTrader\venv\Scripts\python.ex
 | ตัวรับและ TEST | โหมดจาก `/healthz` และเวลาของ `recorded tv-test-…` |
 | Alert ของ PlanB | เวลาและชนิดเหตุการณ์ที่ตรงกัน หรือสถานะรอ Alert แรก |
 
-จบการสอนที่ **`record-only`** รุ่นนี้ใช้ PlanB สำหรับบันทึกเหตุการณ์ การทดสอบส่ง Market Order ด้วย JSON ในบัญชีเดโมเป็นงานแยกตาม [คู่มือระบบ](README.md) หากใช้ภาพสไลด์ ให้ปิดบัง URL ส่วนตัว เลขบัญชีจริง โทเคน และรหัสยืนยัน ใช้ชื่อและเวลาจำลองที่ระบุว่าเป็นตัวอย่างเมื่อทำภาพสาธิต
+จบการสอนด้วยการติดตั้ง DesktopControls ให้ผู้เรียนเห็นปุ่ม Start Bot และ Stop Bot และตรวจสถานะหยุดตาม [ขั้นส่งมอบ](INSTALL-FROM-LINK.md) ตอนทำภาพสาธิตให้ปิดบัง Webhook URL เต็ม เลขบัญชี โทเคนและรหัสยืนยัน
 
 ## 10 พักระบบและย้อนกลับเมื่อจำเป็น
 
@@ -119,7 +119,7 @@ $botPython = Join-Path $env:LOCALAPPDATA 'MT5ScreenTrader\venv\Scripts\python.ex
 
 ```powershell
 $botPython = Join-Path $env:LOCALAPPDATA 'MT5ScreenTrader\venv\Scripts\python.exe'
-& $botPython -B mt5_worker.py stop
+.\bot-control.ps1 -Action Stop
 & $botPython -B receiver.py status
 ```
 
@@ -130,6 +130,6 @@ $botPython = Join-Path $env:LOCALAPPDATA 'MT5ScreenTrader\venv\Scripts\python.ex
 อ่าน AGENTS.md และทำตาม AGENT-INSTALL.md ตั้งแต่ตรวจเครื่องจนส่งมอบ ใช้ขั้นตอนย้อนกลับใน WINDOWS-CUTOVER.md หากต้องคืนปลายทางเดิม
 ลงมือติดตั้งและตรวจผลเองทุกขั้นที่ทำได้ ให้ฉันลงชื่อเข้าบัญชีหรือยืนยันบัญชีเดโมเมื่อจำเป็น
 ใช้ผลจริงเป็นเกณฑ์ผ่าน ถ้าขั้นใดติดขัดให้แก้สาเหตุในขอบเขตงานก่อนเดินขั้นที่ต้องพึ่งผลนั้น
-จบงานที่ record-only และ preview ผ่าน check_demo.py โดยไม่ส่งออเดอร์
+ทดสอบ TEST ใน record-only และ preview ด้วย check_demo.py จากนั้นสร้างสองไอคอนบน Desktop และส่งมอบในสถานะหยุด
 รายงานผลติดตั้ง ฟอร์ม TEST และ PlanB สดแยกกัน ระบุสิ่งที่ยังยืนยันไม่ได้โดยไม่เผยข้อมูลส่วนตัว
 ```

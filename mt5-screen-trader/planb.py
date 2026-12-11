@@ -99,13 +99,30 @@ def parse_order_test(body, symbol, max_lot):
     if not key or not sent:
         raise ValueError("invalid test ID or UTC fire time")
     event = parse_message("\n".join(lines[:-2]), max_lot)
-    if event["stage"] != "SIGNAL" or number(event["lots"]) != number("0.01"):
-        raise ValueError("expected one 0.01-lot market signal")
+    if event["stage"] != "SIGNAL" or event["over_limit"]:
+        raise ValueError("expected one market signal within the configured lot limit")
     signal = Signal.parse(dict(signal_id=key[1], sent_at=sent[1], symbol=symbol,
                                **{k: event[k] for k in ("side", "entry", "lots", "sl", "tp")}),
                           symbol, max_lot)
     # External JSON IDs cannot contain '@'. An ordinary alert cannot claim a test round.
     return replace(signal, signal_id="planb@" + signal.signal_id)
+
+
+def parse_market_alert(body, symbol, max_lot):
+    """A repeatable Market Alert must carry an event ID and original firing time."""
+    lines = body.strip().splitlines()
+    if not any(line.startswith("Signal-ID:") for line in lines):
+        return None
+    if len(lines) < 3 or not lines[-2].startswith("Signal-ID: ") or not lines[-1].startswith("Sent-At: "):
+        raise ValueError("expected Signal-ID and Sent-At after the market signal")
+    event = parse_message("\n".join(lines[:-2]), max_lot)
+    if event["stage"] != "SIGNAL":
+        raise ValueError("expected one market signal")
+    # Keep the source volume in the receipt. The pinned desktop account owns lot policy.
+    signal = Signal.parse(dict(signal_id=lines[-2][11:], sent_at=lines[-1][9:], symbol=symbol,
+                               **{k: event[k] for k in ("side", "entry", "lots", "sl", "tp")}),
+                          symbol, max(max_lot, number(event["lots"])))
+    return replace(signal, signal_id="market@" + signal.signal_id)
 
 
 def record(journal, event):

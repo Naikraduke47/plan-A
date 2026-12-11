@@ -1,0 +1,70 @@
+import tempfile
+import unittest
+from contextlib import closing
+from datetime import datetime
+from decimal import Decimal
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from demo_target import DemoTarget
+import planb
+from planb_demo_check import THAI
+from planb_pending import PendingFeed
+from signals import Journal
+
+
+class PendingSessionTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.journal = Journal(Path(temp.name) / "alerts.db")
+        self.bar = 1800000000
+        self.target = DemoTarget(1234, Path("terminal64.exe"))
+        self.broker = Mock(symbol="XAUUSD")
+        self.enterContext(patch("planb_pending.local_target", return_value=self.target))
+        self.enterContext(patch("time.time", return_value=self.bar + 2))
+        self.feed = PendingFeed(self.journal, self.broker, self.bar - 1)
+        self.event = dict(stage="PREP", symbol="XAUUSD", side="SELL", entry="3000",
+                          sl="3010", tp="2990", lots="0.28",
+                          expires_thai=datetime.fromtimestamp(self.bar + 180, THAI).strftime("%H:%M:%S"))
+        self.form = self.enterContext(patch("planb_pending.StopForm")).return_value
+        self.request = self.enterContext(patch("planb_pending.pending_request", return_value={"expiration": self.bar + 180}))
+        self.enterContext(patch("planb_pending.mt5.order_check", return_value=Mock(retcode=0)))
+        self.click = self.enterContext(patch("planb_pending.win32gui.SendMessageTimeout"))
+        self.match = self.enterContext(patch("planb_pending.matching_order", return_value=987))
+
+    def status(self):
+        with closing(self.journal.connect()) as db:
+            return [r[0] for r in db.execute("SELECT status FROM desktop_pending")]
+
+    def test_duplicate_prep_and_filled_notification_submit_once(self):
+        for event in (self.event, self.event, dict(self.event, stage="FILLED")):
+            planb.record(self.journal, event)
+        self.feed.poll(lambda: False)
+        self.click.assert_called_once()
+        self.assertEqual(self.request.call_args.args[-1], Decimal("0.01"))
+        self.assertEqual(self.status(), ["placed"])
+
+    def test_stop_at_last_check_and_restart_never_submit_old_prep(self):
+        planb.record(self.journal, self.event)
+        self.feed.poll(Mock(side_effect=[False, False, False, True]))
+        self.click.assert_not_called()
+        self.form.cancel.assert_called_once()
+        self.assertEqual(self.status(), ["skipped"])
+        planb.record(self.journal, self.event)
+        PendingFeed(self.journal, self.broker, self.bar + 1).poll(lambda: False)
+        self.click.assert_not_called()
+
+    def test_unconfirmed_dispatch_blocks_next_session(self):
+        planb.record(self.journal, self.event)
+        self.click.side_effect = TimeoutError("no response from MT5")
+        with self.assertRaisesRegex(RuntimeError, "Check MT5"):
+            self.feed.poll(lambda: False)
+        self.assertEqual(self.status(), ["submitting"])
+        self.match.return_value = None
+        with self.assertRaisesRegex(RuntimeError, "unconfirmed"):
+            PendingFeed(self.journal, self.broker, self.bar + 10)
+        self.match.return_value = 987
+        PendingFeed(self.journal, self.broker, self.bar + 10)
+        self.assertEqual(self.status(), ["placed"])
+        self.click.assert_called_once()

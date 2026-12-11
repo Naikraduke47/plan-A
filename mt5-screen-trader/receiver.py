@@ -77,6 +77,7 @@ def reply(start, status, result, mode="record-only"):
         data["planb_text"] = "observe"
         data["planb_format"] = 2
         data["planb_order_test"] = 1
+        data["desktop_alerts"] = 1
     body = json.dumps(data).encode()
     start(status, [("Content-Type", "application/json"), ("Cache-Control", "no-store"),
                    ("Content-Length", str(len(body)))])
@@ -114,6 +115,10 @@ def application(state, max_lot):
                 if order_test is not None:
                     outcome, _ = journal.receipt(order_test, "capture")
                     return reply(start, "200 OK", "planb_test_" + outcome)
+                market_alert = planb.parse_market_alert(obj, SYMBOL, max_lot)
+                if market_alert is not None:
+                    outcome, mode = journal.receipt(market_alert, "desktop")
+                    return reply(start, "200 OK", outcome, "record-only" if mode == "capture" else mode)
                 observed = planb.parse_message(obj, max_lot)
                 planb.record(journal, observed)
                 return reply(start, "200 OK", "planb_observed_" + observed["stage"].lower())
@@ -144,7 +149,7 @@ def receiver_public_url():
     return urls.pop().rstrip("/")
 
 
-def verify_public_health(public_url):
+def verify_public_health(public_url, mode="record-only"):
     health_url = public_url + "/healthz"
     try:
         with urlopen(health_url, timeout=8) as response:
@@ -154,9 +159,11 @@ def verify_public_health(public_url):
     except (OSError, ValueError):
         raise RuntimeError("Could not verify receiver health through ngrok HTTPS") from None
     expected = {"service": "mt5-demo-receiver", "result": "online",
-                "mode": "record-only", "planb_text": "observe"}
+                "mode": mode, "planb_text": "observe"}
+    if mode in ("demo", "live"):
+        expected["desktop_alerts"] = 1
     if not isinstance(health, dict) or any(health.get(key) != value for key, value in expected.items()):
-        raise RuntimeError("ngrok HTTPS did not return a record-only receiver")
+        raise RuntimeError(f"ngrok HTTPS did not return the expected {mode} receiver")
 
 
 def save_url(state, *, verify_https=False):
@@ -168,10 +175,10 @@ def save_url(state, *, verify_https=False):
     print("Private URL saved on this PC:", path)
 
 
-def check_tunnel(state):
+def check_tunnel(state, mode="record-only"):
     try:
         public_url = receiver_public_url()
-        verify_public_health(public_url)
+        verify_public_health(public_url, mode)
     except (OSError, ValueError, RuntimeError, KeyError, TypeError):
         return "unavailable"
     try:
@@ -189,11 +196,13 @@ def main():
     parser.add_argument("command", choices=("serve", "url", "status", "planb-status", "check-tunnel"))
     parser.add_argument("--max-lot", type=number, default=Decimal("0.10"))
     parser.add_argument("--verify-https", action="store_true", help="Check public record-only health before saving the URL")
+    parser.add_argument("--mode", choices=("record-only", "demo", "live"), default="record-only",
+                        help="expected receiver mode for check-tunnel")
     args = parser.parse_args()
     if args.command == "url":
         save_url(STATE, verify_https=args.verify_https)
     elif args.command == "check-tunnel":
-        print(check_tunnel(STATE))
+        print(check_tunnel(STATE, args.mode))
     elif args.command == "status":
         for entry in Journal(STATE / "alerts.sqlite3").recent():
             print(entry["status"], entry["id"], entry["note"])

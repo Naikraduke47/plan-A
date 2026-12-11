@@ -5,7 +5,7 @@ import re
 import sqlite3
 import time
 from contextlib import closing
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
@@ -83,6 +83,59 @@ class Journal:
             db.execute("""CREATE TABLE IF NOT EXISTS worker
                 (id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL, expires REAL NOT NULL)""")
             db.execute("CREATE INDEX IF NOT EXISTS signal_status ON signals(status)")
+            db.execute("""CREATE TABLE IF NOT EXISTS desktop_session
+                (id INTEGER PRIMARY KEY CHECK(id=1), session TEXT NOT NULL, started REAL NOT NULL,
+                 heartbeat REAL NOT NULL, state TEXT NOT NULL, details TEXT NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS desktop_submissions
+                (signal_id TEXT PRIMARY KEY, account_key TEXT NOT NULL, lots TEXT NOT NULL)""")
+
+    def submit_desktop(self, signal, target, note):
+        with closing(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("UPDATE signals SET status='submitting',note=?,updated=? WHERE id=? AND status='preparing'",
+                          (note[:500], time.time(), signal.signal_id)).rowcount != 1:
+                raise RuntimeError("unexpected desktop submission state")
+            db.execute("INSERT INTO desktop_submissions VALUES(?,?,?)",
+                       (signal.signal_id, target.identity, signal.lots))
+            db.commit()
+
+    def bound_signal(self, signal, target=None):
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT account_key,lots FROM desktop_submissions WHERE signal_id=?",
+                             (signal.signal_id,)).fetchone()
+        if not row:
+            return None
+        if target is None:
+            from demo_target import local_target
+            target = local_target()
+        if row["account_key"] != target.identity:
+            raise ValueError("Unconfirmed order belongs to a different pinned account")
+        return replace(signal, lots=row["lots"])
+
+    def desktop_update(self, session, started, state, details, worker_mode="capture"):
+        now = time.time()
+        with closing(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("INSERT OR REPLACE INTO desktop_session VALUES(1,?,?,?,?,?)",
+                       (session, started, now, state, json.dumps(details)))
+            db.execute("INSERT OR REPLACE INTO worker VALUES(1,?,?)", (worker_mode, now + 30))
+            db.commit()
+
+    @staticmethod
+    def desktop_status(path, session):
+        row = None
+        if path.is_file():
+            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+                db.row_factory = sqlite3.Row
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='desktop_session'").fetchone():
+                    row = db.execute("SELECT * FROM desktop_session WHERE session=?", (session,)).fetchone()
+        if not row:
+            return {"state": "starting", "reason": ""}
+        data = json.loads(row["details"])
+        data["state"] = row["state"]
+        if data["state"] in ("starting","running") and time.time() - row["heartbeat"] >= 30:
+            data.update(state="review", reason="Worker heartbeat expired")
+        return data
 
     def announce(self, mode):
         if mode not in ("preview", "demo", "capture"):
@@ -118,8 +171,14 @@ class Journal:
                     raise FileExistsError("signal_id already used with different data")
                 return "duplicate", row["mode"]
             signal.fresh()
-            if mode == "worker":
-                mode = self.worker_mode(db)
+            if mode in ("worker","desktop"):
+                session = db.execute("SELECT started,state FROM desktop_session WHERE id=1").fetchone()
+                if mode == "desktop" and (not session or session["state"] != "running"):
+                    mode = "capture"
+                else:
+                    mode = self.worker_mode(db)
+                    if session and session["state"] == "running" and signal.sent < session["started"]:
+                        mode = "capture"
             status = "recorded" if mode == "capture" else "queued"
             db.execute("INSERT INTO signals VALUES(?,?,?,?,'',?)",
                        (signal.signal_id, body, mode, status, time.time()))
@@ -136,6 +195,7 @@ class Journal:
             if not planb_only:
                 db.execute("UPDATE signals SET status='skipped',note='old worker session' WHERE status='queued'")
                 db.execute("DELETE FROM worker")
+                db.execute("UPDATE desktop_session SET state='stopped' WHERE state IN ('running','starting')")
             db.commit()
 
     def uncertain(self):

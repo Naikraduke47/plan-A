@@ -1,6 +1,6 @@
 # Entry points for a local installation agent, run from the checked-out project.
 [CmdletBinding()]
-param([ValidateSet('Prepare','Signup','LinkNgrok','Receive','Status','EnableStartup','DisableStartup')][string]$Step = 'Prepare')
+param([ValidateSet('Prepare','Signup','LinkNgrok','Receive','Status','DesktopControls','EnableStartup','DisableStartup')][string]$Step = 'Prepare')
 
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT' -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
@@ -54,7 +54,11 @@ function Get-InstallationStatus {
     $python = Join-Path $runtime 'venv\Scripts\python.exe'
     $installed = Test-Path -LiteralPath $python -PathType Leaf
     $taskName = Get-ReceiverTaskName
-    $task = Get-ScheduledTask -TaskPath '\' | Where-Object TaskName -EQ $taskName
+    $tasks = @(Get-ScheduledTask -TaskPath '\')
+    $task = $tasks | Where-Object TaskName -EQ $taskName
+    $checkName = 'MT5 Screen Trader PlanB Check ({0})' -f [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $checkTask = $tasks | Where-Object TaskName -EQ $checkName
+    $checkStartup = if (!$checkTask) { 'not-configured' } elseif ($checkTask.State -eq 'Disabled') { 'disabled' } else { 'enabled' }
     $taskInfo = $null
     $startup = 'not-configured'
     if ($task) {
@@ -79,7 +83,7 @@ function Get-InstallationStatus {
     try {
         $health = Invoke-RestMethod 'http://127.0.0.1:8765/healthz' -TimeoutSec 3 -MaximumRedirection 0
         if ($health.service -eq 'mt5-demo-receiver' -and $health.result -eq 'online' -and
-            $health.planb_text -eq 'observe' -and $health.mode -in @('record-only','preview','demo')) {
+            $health.mode -in @('record-only','preview','demo','live')) {
             $mode = $health.mode
         } else {
             $mode = 'unexpected-response'
@@ -87,14 +91,26 @@ function Get-InstallationStatus {
     } catch {
         # A stopped receiver is an expected status, especially before first setup.
     }
-    if ($mode -eq 'record-only' -and $installed) {
-        $tunnel = & $python -B (Join-Path $PSScriptRoot 'receiver.py') check-tunnel
+    if ($mode -in @('record-only','demo','live') -and $installed) {
+        $tunnel = & $python -B (Join-Path $PSScriptRoot 'receiver.py') check-tunnel --mode $mode
         if ($LASTEXITCODE -ne 0) { $tunnel = 'unavailable' }
+    }
+    $sessionPath = Join-Path $runtime 'receiver\desktop-session.txt'
+    $desktopState = 'stopped'
+    if ($installed -and (Test-Path -LiteralPath $sessionPath -PathType Leaf)) {
+        $session = [IO.File]::ReadAllText($sessionPath).Trim()
+        $desktopState = 'unknown'
+        if ($session -match '^[0-9a-f]{32}$') {
+            $result = & $python -B (Join-Path $PSScriptRoot 'mt5_worker.py') desktop-status --session $session
+            if ($LASTEXITCODE -eq 0) { $desktopState = ($result | ConvertFrom-Json).state }
+        }
     }
 
     [pscustomobject]@{
         PythonEnvironment = $installed
         Startup = $startup
+        CheckStartup = $checkStartup
+        DesktopBotState = $desktopState
         LastStartupRun = $taskInfo.LastRunTime
         LastStartupResult = $taskInfo.LastTaskResult
         ReceiverMode = $mode
@@ -147,29 +163,13 @@ switch ($Step) {
     'Status' {
         Get-InstallationStatus
     }
+    'DesktopControls' {
+        & (Join-Path $PSScriptRoot 'bot-control.ps1') -Action Install -Quiet
+    }
     'EnableStartup' {
-        Start-RecordOnlyReceiver
-        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-        $taskName = Get-ReceiverTaskName
-        $taskArguments = Get-ReceiverTaskArguments
-        $action = New-ScheduledTaskAction -Execute $windowsPowerShell -Argument $taskArguments -WorkingDirectory $PSScriptRoot
-        $trigger = New-ScheduledTaskTrigger -AtLogOn -User $identity.Name
-        # Give Windows time to connect and any previous worker heartbeat time to expire.
-        $trigger.Delay = 'PT45S'
-        $principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType Interactive -RunLevel Limited
-        $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -AllowStartIfOnBatteries `
-            -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 3) `
-            -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
-        Register-ScheduledTask -TaskPath '\' -TaskName $taskName -Action $action -Trigger $trigger `
-            -Principal $principal -Settings $settings -Force | Out-Null
-        Write-Output 'Record-only startup is enabled for this Windows account.'
+        throw 'This version uses desktop buttons. Run -Step DesktopControls after setup and testing.'
     }
     'DisableStartup' {
-        $taskName = Get-ReceiverTaskName
-        $task = Get-ScheduledTask -TaskPath '\' | Where-Object TaskName -EQ $taskName
-        if ($task -and $task.State -ne 'Disabled') {
-            $task | Disable-ScheduledTask | Out-Null
-        }
-        Write-Output 'Record-only startup is disabled for this Windows account.'
+        & (Join-Path $PSScriptRoot 'bot-control.ps1') -Action DisableStartup -Quiet
     }
 }
