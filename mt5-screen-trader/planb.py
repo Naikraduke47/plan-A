@@ -26,7 +26,7 @@ CANCEL = re.compile(rf"CANCEL (?P<stop>Buy|Sell) Stop: XAUUSD ราคา (?P<e
 BREAKEVEN = re.compile(rf"BREAKEVEN: XAUUSD Reached (?P<reached>{PRICE})R Move SL to Entry: (?P<target>{PRICE})")
 
 
-def parse_event(body, max_lot):
+def parse_event(body):
     text = " ".join(body.strip().lstrip("✅⏳⌛🚫❌🛑🔴🟢⚠🛡❎\ufe0f ").split())
     for stage, pattern in (("PREP", PREP), ("FILLED", FILLED), ("SIGNAL", SIGNAL)):
         match = pattern.fullmatch(text)
@@ -48,7 +48,7 @@ def parse_event(body, max_lot):
             event.update(gap=str(gap), planned_entry=str(planned))
         if not (sl < planned < tp if side == "BUY" else tp < planned < sl):
             raise ValueError("invalid stop prices")
-        event.update(entry=str(entry), sl=str(sl), tp=str(tp), lots=str(lots), over_limit=lots > max_lot)
+        event.update(entry=str(entry), sl=str(sl), tp=str(tp), lots=str(lots))
         return event
     closed = EXIT.fullmatch(text)
     if closed:
@@ -65,13 +65,13 @@ def parse_event(body, max_lot):
     raise ValueError("unrecognized PlanB message")
 
 
-def parse_message(body, max_lot):
+def parse_message(body):
     text = body.strip()
     if text.startswith('"') and text.endswith('"'):
         text = text[1:-1].strip()
     # A single call may contain both events for one bar. Parse the whole body before storing it.
     blocks = re.split(r"\r?\n(?:[ \t]*\r?\n)+", text)
-    events = [parse_event(block, max_lot) for block in blocks]
+    events = [parse_event(block) for block in blocks]
     if len(events) == 1:
         return events[0]
     stages = tuple(event["stage"] for event in events)
@@ -87,7 +87,7 @@ def initialize(journal):
             id INTEGER PRIMARY KEY, received_utc REAL NOT NULL, event_json TEXT NOT NULL)""")
 
 
-def parse_order_test(body, symbol, max_lot):
+def parse_order_test(body, symbol):
     """A manually created Price Alert may append a one-use test ID and its UTC firing time."""
     lines = body.strip().splitlines()
     if not any(line.startswith("Test-ID:") for line in lines):
@@ -98,30 +98,29 @@ def parse_order_test(body, symbol, max_lot):
     sent = re.fullmatch(r"Sent-At: (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)", lines[-1])
     if not key or not sent:
         raise ValueError("invalid test ID or UTC fire time")
-    event = parse_message("\n".join(lines[:-2]), max_lot)
-    if event["stage"] != "SIGNAL" or event["over_limit"]:
-        raise ValueError("expected one market signal within the configured lot limit")
+    event = parse_message("\n".join(lines[:-2]))
+    if event["stage"] != "SIGNAL":
+        raise ValueError("expected one market signal")
     signal = Signal.parse(dict(signal_id=key[1], sent_at=sent[1], symbol=symbol,
                                **{k: event[k] for k in ("side", "entry", "lots", "sl", "tp")}),
-                          symbol, max_lot)
+                          symbol)
     # External JSON IDs cannot contain '@'. An ordinary alert cannot claim a test round.
     return replace(signal, signal_id="planb@" + signal.signal_id)
 
 
-def parse_market_alert(body, symbol, max_lot):
+def parse_market_alert(body, symbol):
     """A repeatable Market Alert must carry an event ID and original firing time."""
     lines = body.strip().splitlines()
     if not any(line.startswith("Signal-ID:") for line in lines):
         return None
     if len(lines) < 3 or not lines[-2].startswith("Signal-ID: ") or not lines[-1].startswith("Sent-At: "):
         raise ValueError("expected Signal-ID and Sent-At after the market signal")
-    event = parse_message("\n".join(lines[:-2]), max_lot)
+    event = parse_message("\n".join(lines[:-2]))
     if event["stage"] != "SIGNAL":
         raise ValueError("expected one market signal")
-    # Keep the source volume in the receipt. The pinned desktop account owns lot policy.
     signal = Signal.parse(dict(signal_id=lines[-2][11:], sent_at=lines[-1][9:], symbol=symbol,
                                **{k: event[k] for k in ("side", "entry", "lots", "sl", "tp")}),
-                          symbol, max(max_lot, number(event["lots"])))
+                          symbol)
     return replace(signal, signal_id="market@" + signal.signal_id)
 
 

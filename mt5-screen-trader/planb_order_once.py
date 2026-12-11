@@ -7,10 +7,12 @@ from contextlib import closing
 from decimal import Decimal
 from urllib.request import ProxyHandler, build_opener
 
-from entry_price import points_limit
+from entry_price import DEFAULT_MAX_ADVERSE_POINTS, points_limit
 from mt5_worker import process, worker_lock
 from receiver import PORT, STATE, SYMBOL
 from signals import Journal, Signal, number
+from trading_clock import TradingClock
+from windows_power import prevent_idle_sleep
 
 
 DEFAULT_LOTS = Decimal("0.01")
@@ -27,7 +29,7 @@ def claim(journal, key, mode, opened, side, sl, tp, lots=DEFAULT_LOTS):
     with closing(journal.connect()) as db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT * FROM signals WHERE id=?", (sid,)).fetchone()
-        if not row:
+        if not row or row["status"] == "rejected":
             return None
         if row["mode"] != "capture" or row["status"] != "recorded":
             raise ValueError("round already processed")
@@ -74,10 +76,13 @@ def run_round(args):
     if (health.get("service"), health.get("result"), health.get("mode"),
             health.get("planb_order_test")) != ("mt5-demo-receiver", "online", "record-only", 1):
         raise ValueError("start the updated receiver in record-only mode first")
-    with worker_lock(STATE):
+    with worker_lock(STATE), prevent_idle_sleep():
         journal = Journal(STATE / "alerts.sqlite3")
         stop = STATE / "mt5-worker.stop"
         try:
+            clock = TradingClock()
+            if args.mode == "demo":
+                clock.verify()
             broker = DemoTerminal()
             recover_rounds(journal, broker)
             stop.unlink(missing_ok=True)
@@ -88,12 +93,16 @@ def run_round(args):
             deadline = time.monotonic() + args.seconds
 
             def stopped():
+                if args.mode == "demo":
+                    clock.check()
                 return stop.exists() or time.monotonic() >= deadline
 
             print(f"{args.mode}: waiting up to {args.seconds}s for this one Price Alert "
                   f"(maximum adverse entry: {args.max_adverse_points} points).", flush=True)
             print(alert_text(key, args.side, args.sl, args.tp, args.lots), flush=True)
-            while not stopped():
+            while not stop.exists() and time.monotonic() < deadline:
+                if args.mode == "demo":
+                    clock.check(refresh=True)
                 signal = claim(journal, key, args.mode, opened, args.side, args.sl, args.tp, args.lots)
                 if signal is not None:
                     process(journal, signal, args.mode, broker, OrderForm, stopped,
@@ -117,7 +126,7 @@ def main():
     parser.add_argument("--sl", type=number, required=True)
     parser.add_argument("--tp", type=number, required=True)
     parser.add_argument("--lots", type=number, default=DEFAULT_LOTS, help="Exact lot size for this one round")
-    parser.add_argument("--max-adverse-points", type=points_limit, default="100",
+    parser.add_argument("--max-adverse-points", type=points_limit, default=DEFAULT_MAX_ADVERSE_POINTS,
                         help="Maximum adverse entry in broker points for this round (default: %(default)s).")
     parser.add_argument("--seconds", type=int, default=180)
     args = parser.parse_args()

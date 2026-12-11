@@ -3,7 +3,6 @@ import json
 import tempfile
 import unittest
 from contextlib import closing
-from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
@@ -62,7 +61,7 @@ class PlanBReceiverTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         state = Path(folder.name)
-        self.app = receiver.application(state, Decimal("0.10"))
+        self.app = receiver.application(state)
         self.path = receiver.route(state)
         self.journal = Journal(state / "alerts.sqlite3")
         self.journal.announce("demo")
@@ -86,7 +85,7 @@ class PlanBReceiverTests(unittest.TestCase):
             self.assertEqual((status, response["mode"]), ("200", "record-only"))
         prep, fill, exit_event, retry = self.receipts()
         self.assertEqual(prep, {"stage": "PREP", "side": "BUY", "symbol": "XAUUSD", "entry": "3789.66",
-                               "sl": "3783.06", "tp": "3796.26", "lots": "0.3", "over_limit": True,
+                               "sl": "3783.06", "tp": "3796.26", "lots": "0.3",
                                "expires_thai": "22:54:00"})
         self.assertEqual(fill["stage"], "FILLED")
         self.assertEqual(retry, fill)
@@ -110,7 +109,7 @@ class PlanBReceiverTests(unittest.TestCase):
         short = short.replace("SL: 3783.06", "SL: 3796.26").replace("TP: 3796.26", "TP: 3783.06")
         self.assertEqual(self.post(short.replace("0.3", "0.01"))[0], "200")
         self.assertEqual(self.receipts()[0]["stage"], "CANCEL")
-        self.assertFalse(self.receipts()[1]["over_limit"])
+        self.assertEqual(self.receipts()[1]["lots"], "0.01")
         self.assertEqual(self.journal.recent(), [])
 
     def test_string_envelope_and_flattened_format(self):

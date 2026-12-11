@@ -1,15 +1,11 @@
-"""Pin the account, instrument, volume limit and MT5 executable for a worker session."""
+"""Pin the account, instrument and MT5 executable for a worker session."""
 from dataclasses import dataclass
-from decimal import Decimal
 from functools import lru_cache
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
-
-from signals import number
-
 
 GOLD_SYMBOLS = {"CastleMarket-Server": "GOLD", "InterStellarFinancial-Demo": "XAUUSD"}
 
@@ -20,18 +16,11 @@ class DemoTarget:
     terminal: Path
     server: str = "CastleMarket-Server"
     account_type: str = "demo"
-    max_lot: Decimal = Decimal("0.10")
     broker_symbol: str | None = None
 
     @property
     def symbol(self):
         return self.broker_symbol or GOLD_SYMBOLS[self.server]
-
-    def order_lots(self, requested):
-        lots = Decimal("0.01") if self.account_type == "demo" else number(requested)
-        if lots > self.max_lot:
-            raise ValueError("PlanB volume exceeds the configured account limit")
-        return lots
 
     @property
     def identity(self):
@@ -67,16 +56,17 @@ def _demo_target():
 def read_trade_target(path):
     """An explicit desktop-only account pin. Reject invalid profiles without fallback."""
     obj = json.loads(path.read_text(encoding="utf-8-sig"))
-    if not isinstance(obj, dict) or set(obj) != {"login","server","terminal","account_type","symbol","max_lot"}:
+    required = {"login", "server", "terminal", "account_type", "symbol"}
+    # Older profiles include max_lot. Keep their account binding across upgrades.
+    if not isinstance(obj, dict) or set(obj) not in (required, required | {"max_lot"}):
         raise ValueError("invalid trade-target.json fields")
     terminal = Path(obj["terminal"])
-    cap = number(obj["max_lot"])
     if (type(obj["login"]) is not int or obj["login"] <= 0 or obj["account_type"] not in ("real", "demo")
             or not isinstance(obj["server"], str) or not re.fullmatch(r"[\w .-]{1,128}", obj["server"])
-            or obj["symbol"] not in ("XAUUSD","GOLD") or cap > Decimal("0.10")
+            or obj["symbol"] not in ("XAUUSD","GOLD")
             or not terminal.is_absolute() or terminal.name.lower() != "terminal64.exe" or not terminal.is_file()):
-        raise ValueError("invalid account, terminal, gold symbol or volume limit in trade-target.json")
-    return DemoTarget(obj["login"], terminal, obj["server"], obj["account_type"], cap, obj["symbol"])
+        raise ValueError("invalid account, terminal or gold symbol in trade-target.json")
+    return DemoTarget(obj["login"], terminal, obj["server"], obj["account_type"], obj["symbol"])
 
 
 _desktop_target = None

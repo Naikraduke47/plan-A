@@ -2,7 +2,6 @@
 import time
 import unittest
 from datetime import datetime, timezone
-from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -106,7 +105,7 @@ class WorkerTest(unittest.TestCase):
     def test_test_payload_never_queues_even_in_demo(self):
         self.db.announce("demo")
         payload = {"event":"TEST", "signal_id":"test-probe", "sent_at":datetime.now(timezone.utc).isoformat()}
-        self.assertEqual(send(application(self.path, Decimal("0.10")), route(self.path), payload), "recorded")
+        self.assertEqual(send(application(self.path), route(self.path), payload), "recorded")
         self.assertIsNone(self.db.next("demo"))
 
     def test_queue_is_abandoned_on_restart(self):

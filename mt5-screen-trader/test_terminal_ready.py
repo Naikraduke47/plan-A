@@ -9,6 +9,20 @@ from signals import Signal
 
 
 class TerminalReadyTests(unittest.TestCase):
+    def test_large_contract_volume_readback_matches_exact_units_and_symbol(self):
+        for label in ("1250.5 GOLD", "1,250.5 GOLD", "1 250.5 GOLD"):
+            self.assertEqual(screen.summary_volume(label, "GOLD"), screen.dec("1250.5"))
+        for label in ("1,25 GOLD", "1 25.5 GOLD", "1,250.5 XAUUSD"):
+            self.assertIsNone(screen.summary_volume(label, "GOLD"))
+
+    def test_volume_uses_symbol_minimum_maximum_and_step(self):
+        info = SimpleNamespace(volume_min=0.05, volume_max=2.55, volume_step=0.05)
+        for lots in ("0.05", "0.30", "2.55"):
+            screen.validate_volume(info, screen.dec(lots))
+        for lots in ("0", "0.01", "0.28", "2.60"):
+            with self.subTest(lots=lots), self.assertRaisesRegex(ValueError, "invalid broker volume"):
+                screen.validate_volume(info, screen.dec(lots))
+
     def test_minimized_chart_restored_only_if_target_is_still_valid(self):
         form = object.__new__(screen.OrderForm)
         form.main, form.pid = 12, 34

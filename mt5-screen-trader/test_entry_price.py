@@ -8,13 +8,12 @@ import unittest
 from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timezone
-from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from entry_price import EntryPrice, points_limit
+from entry_price import DEFAULT_MAX_ADVERSE_POINTS, EntryPrice, points_limit
 from mt5_screen import OrderForm
 from mt5_worker import process
 from signals import Journal, Signal
@@ -38,6 +37,18 @@ class EntryCheckTest(unittest.TestCase):
         for limit in ("NaN", "-1", "Infinity", "bad"):
             with self.subTest(limit=limit), self.assertRaises(ValueError):
                 points_limit(limit)
+
+    def test_default_accepts_150_points_and_rejects_151_on_both_sides(self):
+        for side, bid, ask, beyond_bid, beyond_ask in [
+            ("BUY", "3001.49", "3001.50", "3001.50", "3001.51"),
+            ("SELL", "2998.50", "2998.51", "2998.49", "2998.50"),
+        ]:
+            with self.subTest(side=side):
+                at_limit = EntryPrice.compare(side, "3000", bid, ask, "0.01")
+                self.assertIn("limit=150 ", at_limit.check(DEFAULT_MAX_ADVERSE_POINTS))
+                beyond = EntryPrice.compare(side, "3000", beyond_bid, beyond_ask, "0.01")
+                with self.assertRaisesRegex(ValueError, "adverse_points=151 "):
+                    beyond.check(DEFAULT_MAX_ADVERSE_POINTS)
 
     def setup_worker(self, entry="3000"):
         tmp = TemporaryDirectory()
@@ -96,10 +107,11 @@ class EntryCheckTest(unittest.TestCase):
 
     def test_json_reference_contract(self):
         data = dict(signal_id="case", sent_at=datetime.now(timezone.utc).isoformat(), side="SELL",
-                    symbol="GOLD", entry="3000.00", sl="3010", tp="2990", lots="0.01")
-        self.assertEqual(Signal.parse(data, "GOLD", Decimal("0.10")).entry, "3000")
+                    symbol="GOLD", entry="3000.00", sl="3010", tp="2990", lots="1.25")
+        self.assertEqual(Signal.parse(data, "GOLD").lots, "1.25")
+        self.assertEqual(Signal.parse(data, "GOLD").entry, "3000")
         with self.assertRaises(ValueError):
-            Signal.parse(dict(data, entry="2980"), "GOLD", Decimal("0.10"))
+            Signal.parse(dict(data, entry="2980"), "GOLD")
 
     def test_watch_only_new_market_signals(self):
         with closing(sqlite3.connect(":memory:")) as db:

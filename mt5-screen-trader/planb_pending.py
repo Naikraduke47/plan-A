@@ -13,7 +13,7 @@ import planb
 from demo_target import local_target
 from mt5_screen import OrderForm, Desktop, dec, ensure, mt5
 from planb_demo_check import BAR_SECONDS, expiry_utc, pending_request
-from signals import Signal
+from signals import Signal, number
 
 
 class StopForm(OrderForm):
@@ -116,7 +116,8 @@ class PendingFeed:
             db.execute("""CREATE TABLE IF NOT EXISTS desktop_pending (
                 tag TEXT PRIMARY KEY, account_key TEXT NOT NULL, receipt INTEGER NOT NULL,
                 status TEXT NOT NULL, request TEXT NOT NULL, note TEXT NOT NULL)""")
-            self.cursor = db.execute("SELECT COALESCE(MAX(id),0) FROM planb_receipts WHERE received_utc<?", (started,)).fetchone()[0]
+            # Row IDs also exclude old observations stamped in the future by a bad clock.
+            self.cursor = db.execute("SELECT COALESCE(MAX(id),0) FROM planb_receipts").fetchone()[0]
             for row in db.execute("SELECT * FROM desktop_pending WHERE status='submitting'"):
                 if row["account_key"] != self.account_key:
                     raise RuntimeError(f"Check the original MT5 account for pending order {row['tag']}")
@@ -156,7 +157,7 @@ class PendingFeed:
             return
         form, dispatched = None, False
         try:
-            lots = local_target().order_lots(event["lots"])
+            lots = number(event["lots"])
             signal = replace(signal, lots=str(lots))
             req = pending_request(self.broker, event, received, lots)
             checked = mt5.order_check(req)

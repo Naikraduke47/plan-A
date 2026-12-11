@@ -26,7 +26,7 @@ def check():
     with TemporaryDirectory() as name:
         state = Path(name)
         journal = Journal(state / "alerts.sqlite3")
-        app = application(state, Decimal("0.10"))
+        app = application(state)
         path = route(state)
         for side in ("BUY", "SELL"):
             stamp = datetime.now(timezone.utc).isoformat()
