@@ -33,6 +33,8 @@ notepad "$env:LOCALAPPDATA\MT5ScreenTrader\demo-target.json"
 
 ## 3. ตรวจฟอร์มเดโมบนเครื่องใหม่
 
+ขั้นนี้เป็นทางเลือก ข้ามไปขั้น 4 เพื่อส่ง TEST ได้ทั้งวันตลาดเปิดและปิด เมื่อ `signal_id` ตรงกับ TradingView และรายการบนเครื่องขึ้น `recorded` ให้ทำขั้น 5 แล้วจบงานติดตั้งได้ โดยไม่ต้องทดสอบส่งออเดอร์เดโม [เกณฑ์ตรวจรับการติดตั้ง](INSTALL-FROM-LINK.md)
+
 เปิด MT5 ไว้โดยไม่ย่อ ให้ราคาขยับและไม่มีออเดอร์ GOLD หรือสถานะ GOLD ค้าง ตรวจว่าไม่มีบอตอีกตัวกำลังควบคุมบัญชี เทียบเลขบัญชีและเซิร์ฟเวอร์กับปลายทางที่ตั้งไว้ จาก PowerShell ในโฟลเดอร์โปรเจกต์
 
 ```powershell
@@ -54,9 +56,10 @@ Invoke-RestMethod http://127.0.0.1:8765/healthz
 Get-Content "$env:LOCALAPPDATA\MT5ScreenTrader\receiver\webhook-url.txt" -Raw | Set-Clipboard
 ```
 
-4. เครื่องใหม่ที่ยังไม่ได้เปิด worker ควรแสดง `mode = record-only` และ `planb_text = observe` ตั้ง Webhook URL ใหม่นี้ให้ Alert ทดสอบแล้วส่ง [ข้อความ TEST](TradingView-test.json) ตรวจว่ารหัสใน TradingView ตรงกับผล `recorded` บนเครื่อง จากนั้นตั้ง URL ให้ Alert ของ PlanB เปิด Alert และเทียบเหตุการณ์สดครั้งแรก เปิดการยืนยันตัวตนสองขั้นตอนใน TradingView [คู่มือ Webhook](https://www.tradingview.com/support/solutions/43000529348-how-to-configure-webhook-alerts/)
+4. เครื่องใหม่ที่ยังไม่ได้เปิด worker ควรแสดง `mode = record-only` และ `planb_text = observe` ตั้ง Webhook URL ใหม่นี้ให้ Alert ทดสอบแล้วส่ง [ข้อความ TEST](TradingView-test.json) ตรวจว่ารหัสใน TradingView ตรงกับผล `recorded` บนเครื่อง หากต้องการตรวจ PlanB เพิ่ม ให้ตั้ง URL ให้ Alert ของ PlanB แล้วเทียบเหตุการณ์สดครั้งแรก เปิดการยืนยันตัวตนสองขั้นตอนใน TradingView [คู่มือ Webhook](https://www.tradingview.com/support/solutions/43000529348-how-to-configure-webhook-alerts/)
 
 ```powershell
+$botPython = Join-Path $env:LOCALAPPDATA 'MT5ScreenTrader\venv\Scripts\python.exe'
 & $botPython -B receiver.py status
 & $botPython -B receiver.py planb-status
 ```
