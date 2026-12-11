@@ -13,12 +13,15 @@ from receiver import PORT, STATE, SYMBOL
 from signals import Journal, Signal, number
 
 
-def alert_text(key, side, sl, tp):
-    return (f"{side} SIGNAL: {{{{ticker}}}}\nEntry: {{{{close}}}}\nSL: {sl:f}\nTP: {tp:f}\nLot Size: 0.01\n"
+DEFAULT_LOTS = Decimal("0.01")
+
+
+def alert_text(key, side, sl, tp, lots=DEFAULT_LOTS):
+    return (f"{side} SIGNAL: {{{{ticker}}}}\nEntry: {{{{close}}}}\nSL: {sl:f}\nTP: {tp:f}\nLot Size: {lots:f}\n"
             f"Test-ID: {key}\nSent-At: {{{{timenow}}}}")
 
 
-def claim(journal, key, mode, opened, side, sl, tp):
+def claim(journal, key, mode, opened, side, sl, tp, lots=DEFAULT_LOTS):
     """Promote just this round's recorded receipt, without enabling the shared worker queue."""
     sid = "planb@" + key
     with closing(journal.connect()) as db:
@@ -34,7 +37,7 @@ def claim(journal, key, mode, opened, side, sl, tp):
             # TradingView's UTC placeholder has whole-second precision.
             if signal.sent < int(opened) or row["updated"] < opened:
                 raise ValueError("signal predates this round")
-            if (signal.symbol != SYMBOL or signal.side != side or number(signal.lots) != Decimal("0.01")
+            if (signal.symbol != SYMBOL or signal.side != side or number(signal.lots) != lots
                     or number(signal.sl) != sl or number(signal.tp) != tp or signal.entry is None):
                 raise ValueError("alert differs from the approved side, lot or protective levels")
         except ValueError as exc:
@@ -78,7 +81,7 @@ def run_round(args):
             broker = DemoTerminal()
             recover_rounds(journal, broker)
             stop.unlink(missing_ok=True)
-            broker.validate(Signal("preflight", SYMBOL, args.side, time.time(), "0.01",
+            broker.validate(Signal("preflight", SYMBOL, args.side, time.time(), str(args.lots),
                                    str(args.sl), str(args.tp)), wait=5)
             key = secrets.token_hex(16)
             opened = time.time()
@@ -89,9 +92,9 @@ def run_round(args):
 
             print(f"{args.mode}: waiting up to {args.seconds}s for this one Price Alert "
                   f"(maximum adverse entry: {args.max_adverse_points} points).", flush=True)
-            print(alert_text(key, args.side, args.sl, args.tp), flush=True)
+            print(alert_text(key, args.side, args.sl, args.tp, args.lots), flush=True)
             while not stopped():
-                signal = claim(journal, key, args.mode, opened, args.side, args.sl, args.tp)
+                signal = claim(journal, key, args.mode, opened, args.side, args.sl, args.tp, args.lots)
                 if signal is not None:
                     process(journal, signal, args.mode, broker, OrderForm, stopped,
                             max_adverse_points=args.max_adverse_points)
@@ -113,6 +116,7 @@ def main():
     parser.add_argument("--side", required=True, choices=("BUY", "SELL"))
     parser.add_argument("--sl", type=number, required=True)
     parser.add_argument("--tp", type=number, required=True)
+    parser.add_argument("--lots", type=number, default=DEFAULT_LOTS, help="Exact lot size for this one round")
     parser.add_argument("--max-adverse-points", type=points_limit, default="100",
                         help="Maximum adverse entry in broker points for this round (default: %(default)s).")
     parser.add_argument("--seconds", type=int, default=180)

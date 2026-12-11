@@ -31,7 +31,7 @@ def check():
         for side in ("BUY", "SELL"):
             stamp = datetime.now(timezone.utc).isoformat()
             tick = broker.quote(6)
-            info = mt5.symbol_info(SYMBOL)
+            info = mt5.symbol_info(broker.symbol)
             gap = max(Decimal(10), Decimal(str(info.point)) * (info.trade_stops_level + 100))
             low = Decimal(str(tick.bid)) - gap
             high = Decimal(str(tick.ask)) + gap
@@ -47,7 +47,7 @@ def check():
             print(row["status"], row["note"], flush=True)
             if row["status"] != "previewed":
                 raise RuntimeError("form check did not pass")
-            if mt5.positions_get(symbol=SYMBOL) != () or mt5.orders_get(symbol=SYMBOL) != ():
+            if mt5.positions_get(symbol=broker.symbol) != () or mt5.orders_get(symbol=broker.symbol) != ():
                 raise RuntimeError("account changed during preview")
             time.sleep(0.3)
 

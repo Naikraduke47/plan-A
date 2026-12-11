@@ -1,8 +1,12 @@
-"""Run the local MT5 form worker. All broker submissions are limited to the pinned demo."""
+"""Run a single guarded MT5 form worker for the configured account."""
 import argparse
+import json
 import msvcrt
+import re
 import time
 from contextlib import contextmanager
+from dataclasses import replace
+from decimal import Decimal
 
 from entry_price import EntryPrice, points_limit
 from receiver import STATE
@@ -26,7 +30,7 @@ def worker_lock(state):
 
 
 def process(journal, signal, mode, broker, form_factory, stopped, confirm_seconds=8,
-            max_adverse_points=None):
+            max_adverse_points=None, desktop_target=None):
     phase, form = "preparing", None
     price_note = ""
 
@@ -42,11 +46,17 @@ def process(journal, signal, mode, broker, form_factory, stopped, confirm_second
 
     def authorize_dispatch():
         nonlocal phase, price_note
-        price_note = check_price()
+        if max_adverse_points is not None:
+            price_note = check_price()
+        else:
+            broker.validate(signal)
         signal.fresh()
         if stopped():
             raise ValueError("worker stopped")
-        journal.mark(signal.signal_id, phase, "submitting", signal.tag + " " + price_note)
+        if desktop_target:
+            journal.submit_desktop(signal, desktop_target, signal.tag + " " + price_note)
+        else:
+            journal.mark(signal.signal_id, phase, "submitting", signal.tag + " " + price_note)
         phase = "submitting"
 
     try:
@@ -54,6 +64,9 @@ def process(journal, signal, mode, broker, form_factory, stopped, confirm_second
             raise ValueError("entry reference is required for the price check")
         broker.validate(signal, wait=5)
         form = form_factory()
+        signal.fresh()
+        if stopped():
+            raise ValueError("worker stopped")
         form.open()
         form.fill(signal)
         form.verify(signal)
@@ -69,9 +82,9 @@ def process(journal, signal, mode, broker, form_factory, stopped, confirm_second
             journal.mark(signal.signal_id, phase, "previewed",
                          f"{signal.symbol} {signal.side} lots={signal.lots} sl={signal.sl} tp={signal.tp} read back; form closed" + price_note)
             return
-        if mode != "demo":
+        if mode not in ("demo","live"):
             raise ValueError("unsupported mode")
-        if max_adverse_points is None:
+        if max_adverse_points is None and desktop_target is None:
             journal.mark(signal.signal_id, phase, "submitting", signal.tag)
             phase = "submitting"
             form.click(signal)
@@ -84,7 +97,8 @@ def process(journal, signal, mode, broker, form_factory, stopped, confirm_second
                 if price_note:
                     evidence += " " + price_note
                 try:
-                    form.close_receipt()
+                    order_ticket = int(evidence.split()[0].removeprefix("order="))
+                    form.close_receipt(order_ticket)
                 except Exception:
                     evidence += "; check terminal confirmation dialog"
                 journal.mark(signal.signal_id, phase, "filled", evidence)
@@ -117,7 +131,9 @@ def run(state, mode, max_adverse_points=None):
                 if unresolved:
                     for signal in unresolved:
                         try:
-                            evidence = broker.confirm(signal)
+                            # Legacy CLI must never reconcile a desktop receipt on another account.
+                            checked = journal.bound_signal(signal) or signal
+                            evidence = broker.confirm(checked)
                         except ValueError:
                             # Account validation can fail while MT5 reconnects. Keep submissions paused.
                             continue
@@ -139,7 +155,94 @@ def run(state, mode, max_adverse_points=None):
             mt5.shutdown()
 
 
+def desktop_signal(signal, target):
+    if signal.signal_id.startswith("market@"):
+        return replace(signal, lots=str(target.order_lots(signal.lots)))
+    return signal
+
+
+def run_desktop(state, session):
+    from demo_target import use_desktop_target
+    from mt5_screen import DemoTerminal, OrderForm, mt5
+    from planb_pending import PendingFeed
+
+    with worker_lock(state):
+        stop = state / "mt5-worker.stop"
+        journal = Journal(state / "alerts.sqlite3")
+        journal.restart()
+        details = {"reason": "", "account": "", "server": "", "account_type": "",
+                   "positions": None, "orders": None}
+        started = time.time()
+        journal.desktop_update(session, started, "starting", details)
+        final_state = "stopped"
+        broker = None
+        try:
+            if stop.exists():
+                return
+            target = use_desktop_target()
+            details.update(account="****" + str(target.login)[-4:], server=target.server,
+                           account_type=target.account_type)
+            broker = DemoTerminal()
+            OrderForm()  # Verify the pinned executable, chart and account in the GUI.
+            for signal in journal.uncertain():
+                checked = journal.bound_signal(signal, target)
+                if checked is None:
+                    raise ValueError("Check MT5 history for an unconfirmed order with no account binding")
+                evidence = broker.confirm(checked)
+                if not evidence:
+                    final_state = "review"
+                    raise ValueError("Check MT5 history for an unconfirmed submission")
+                journal.mark(signal.signal_id, "uncertain", "filled", evidence)
+            mode = "live" if target.account_type == "real" else "demo"
+            started = time.time()
+            feed = PendingFeed(journal, broker, started)
+            renew_at = 0
+            while not stop.exists():
+                if time.monotonic() >= renew_at:
+                    terminal = mt5.terminal_info()
+                    if not terminal or not terminal.connected:
+                        broker.connect()
+                    broker.account()
+                    journal.desktop_update(session, started, "running", details, mode)
+                    renew_at = time.monotonic() + 4
+                feed.poll(stop.exists)
+                if stop.exists():
+                    break
+                signal = journal.next(mode)
+                if not signal:
+                    time.sleep(0.25)
+                    continue
+                try:
+                    signal = desktop_signal(signal, target)
+                except ValueError as exc:
+                    journal.mark(signal.signal_id, "preparing", "skipped", str(exc))
+                    continue
+                process(journal, signal, mode, broker, OrderForm, stop.exists,
+                        max_adverse_points=Decimal("100") if signal.entry else None, desktop_target=target)
+                if journal.uncertain():
+                    final_state = "review"
+                    raise ValueError("Check MT5 history for an unconfirmed submission")
+        except Exception as exc:
+            details["reason"] = str(exc) or type(exc).__name__
+            final_state = "review"
+            raise
+        finally:
+            journal.desktop_update(session, started, final_state, details)
+            try:
+                if broker:
+                    broker.account()
+                    for key, query in (("positions", mt5.positions_get), ("orders", mt5.orders_get)):
+                        rows = query(symbol=broker.symbol)
+                        details[key] = len(rows) if rows is not None else None
+            except (RuntimeError, ValueError):
+                pass
+            finally:
+                mt5.shutdown()
+                journal.desktop_update(session, started, final_state, details)
+
+
 def stop_worker(state):
+    state.mkdir(parents=True, exist_ok=True)
     with (state / "mt5-worker.stop").open("w") as f:
         f.write("stop")
     for _ in range(80):
@@ -153,13 +256,21 @@ def stop_worker(state):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("preview", "demo", "stop", "acknowledge"))
+    parser.add_argument("mode", choices=("preview", "demo", "stop", "acknowledge", "desktop", "desktop-status"))
+    parser.add_argument("--session", help="desktop launch ID")
     parser.add_argument("--id", help="signal whose broker outcome was reviewed manually")
     parser.add_argument("--note", help="broker ticket or explicit no-fill evidence")
     parser.add_argument("--max-adverse-points", type=points_limit, metavar="X",
                         help="require entry in each market signal and skip quotes worse by more than X broker points")
     args = parser.parse_args()
-    if args.mode == "stop":
+    if args.mode in ("desktop", "desktop-status"):
+        if not args.session or not re.fullmatch(r"[0-9a-fA-F]{32}", args.session):
+            parser.error("expected a 32-character desktop session ID")
+        if args.mode == "desktop-status":
+            print(json.dumps(Journal.desktop_status(STATE / "alerts.sqlite3", args.session)))
+        else:
+            run_desktop(STATE, args.session)
+    elif args.mode == "stop":
         stop_worker(STATE)
         print("Worker stopped. Receiver remains available.")
     elif args.mode == "acknowledge":

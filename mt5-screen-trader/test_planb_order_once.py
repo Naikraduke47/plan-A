@@ -70,12 +70,22 @@ class OneOrderTest(unittest.TestCase):
         self.assertEqual(self.post(self.message().split("\nTest-ID:")[0])[0], 200)
         self.assertIsNone(self.take())
         for message in (self.message().replace("XAUUSD", "EURUSD"),
-                        self.message().replace("0.01", "0.02"), self.message(sent=self.opened - 70),
+                        self.message().replace("0.01", "0.11"), self.message(sent=self.opened - 70),
                         self.message().replace("Sent-At:", "Other:"), self.message().replace("BUY SIGNAL", "CANCEL")):
             self.assertEqual(self.post(message)[0], 400)
         self.assertIsNone(self.take())
         self.assertEqual(self.post(self.message(key="c"*32))[0], 200)
         self.assertIsNone(self.take())
+
+    def test_nondefault_lot_requires_exact_round_approval(self):
+        message = self.message("SELL").replace("Lot Size: 0.01", "Lot Size: 0.07")
+        self.assertEqual(self.post(message), (200, "planb_test_recorded"))
+        with self.assertRaisesRegex(ValueError, "differs"):
+            self.take("SELL")
+        self.key = "7" * 32
+        self.assertEqual(self.post(self.message("SELL").replace("Lot Size: 0.01", "Lot Size: 0.07"))[0], 200)
+        signal = claim(self.journal, self.key, "demo", self.opened, "SELL", Decimal("3005"), Decimal("2995"), Decimal("0.07"))
+        self.assertEqual(signal.lots, "0.07")
 
     def test_mismatched_levels_consume_round_without_clicking(self):
         self.assertEqual(self.post(self.message().replace("2995", "2994"))[0], 200)
