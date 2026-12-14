@@ -1,0 +1,93 @@
+from contextlib import closing
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import time
+from types import SimpleNamespace as Obj
+import unittest
+from unittest.mock import patch
+
+import agent_demo as agent
+from demo_target import DemoTarget
+from receiver import Probe
+from signals import Journal, Signal
+
+
+class AgentOrders(unittest.TestCase):
+    def setUp(self):
+        state = self.state = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(agent, "STATE", state))
+        (state / "mt5-worker.stop").touch()
+        self.journal = Journal(state / "alerts.sqlite3")
+        self.key = "tv-test-2026-01-01T00:00:00Z"
+        self.journal.accept(Probe(self.key, time.time()), "capture")
+        self.target = DemoTarget(123, state / "terminal64.exe")
+        self.pick = self.enterContext(patch.object(agent,"use_desktop_target",return_value=self.target))
+        self.market = self.enterContext(patch.object(agent, "run_round", return_value=0))
+        self.pending = self.enterContext(patch.object(agent, "pending_round"))
+        self.broker = self.enterContext(patch.object(agent, "DemoTerminal")).return_value
+        self.broker.account.return_value.trade_mode = agent.mt5.ACCOUNT_TRADE_MODE_DEMO
+        self.positions = self.enterContext(patch.object(agent.mt5, "positions_get", return_value=()))
+        self.enterContext(patch.object(agent.mt5, "orders_get", return_value=()))
+        self.enterContext(patch.object(agent.mt5, "shutdown"))
+        self.enterContext(patch("builtins.print"))
+
+    def test_all_four_in_order_and_explicit_lots(self):
+        agent.run(self.key)
+        self.assertEqual([(call.args[0].side, str(call.args[0].lots)) for call in self.market.call_args_list],
+                         [("BUY","0.02"),("SELL","0.01")])
+        self.assertTrue(all(call.kwargs["verify_exit"] == agent.verify_exit for call in self.market.call_args_list))
+        self.assertEqual([call.args[0] for call in self.pending.call_args_list], ["BUY","SELL"])
+
+    def test_no_market_round_for_live_stale_or_missing_test(self):
+        self.pick.return_value = replace(self.target, account_type="real")
+        with self.assertRaises(ValueError):
+            agent.run(self.key)
+        self.pick.return_value = self.target
+        with self.assertRaises(ValueError):
+            agent.run("missing")
+        with closing(self.journal.connect()) as db:
+            db.execute("UPDATE signals SET updated=updated-1900")
+        with self.assertRaises(ValueError):
+            agent.run(self.key)
+        self.market.assert_not_called()
+
+    def test_stop_or_unconfirmed_result_prevents_next_test(self):
+        self.market.return_value = 1
+        with self.assertRaises(ValueError):
+            agent.run(self.key)
+        self.market.assert_called_once()
+        self.market.reset_mock()
+        self.market.return_value = 0
+        self.market.side_effect = lambda *a, **kw: (self.state/"mt5-worker.stop").unlink() or 0
+        with self.assertRaises(ValueError):
+            agent.run(self.key)
+        self.market.assert_called_once()
+        self.pending.assert_not_called()
+
+    def test_market_exit_requires_same_deal_tag_and_full_volume(self):
+        s = Signal("sample", "GOLD", "BUY", time.time(), "0.02", "2900", "3100", "3000")
+        a = Obj(ticket=2, order=1, entry=agent.mt5.DEAL_ENTRY_IN, volume=.02, comment=s.tag)
+        b = Obj(ticket=5, entry=agent.mt5.DEAL_ENTRY_OUT, volume=.02, price=3001)
+        def check():
+            agent.verify_exit(self.broker, s, "order=1 deal=2 position=3 lots=0.02", lambda: False)
+        with patch.object(agent.mt5,"history_deals_get",return_value=(a,b)) as query:
+            check()
+            query.assert_called_once_with(position=3)
+            b.volume = .01
+            with self.assertRaises(ValueError):
+                check()
+            b.volume = .02
+            a.comment = "unrelated"
+            with self.assertRaises(ValueError):
+                check()
+
+    def test_previous_stopped_session_can_test_but_active_session_cannot(self):
+        key = "a"*32
+        (self.state/"desktop-session.txt").write_text(key)
+        self.journal.desktop_update(key,time.time(),"running",{},"demo")
+        with self.assertRaises(ValueError):
+            agent.run(self.key)
+        self.market.assert_not_called()
+        self.journal.desktop_update(key,time.time(),"stopped",{})
+        self.assertTrue(agent.stopped_session(self.state))

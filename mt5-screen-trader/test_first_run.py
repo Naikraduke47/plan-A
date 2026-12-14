@@ -8,7 +8,7 @@ from unittest.mock import patch
 import MetaTrader5 as mt5
 
 from demo_target import DemoTarget, read_target
-from first_run import inspect_demo_account, needs_setup, save_confirmed_demo
+from first_run import bind_open_demo, inspect_demo_account, needs_setup, save_confirmed_demo
 
 
 class FirstRunTests(unittest.TestCase):
@@ -20,13 +20,27 @@ class FirstRunTests(unittest.TestCase):
         self.terminal.touch()
         self.profile = self.folder / "demo-target.json"
         self.starter = Path(__file__).with_name("demo-target.example.json").read_bytes()
-        self.target = DemoTarget(12345678, self.terminal, "InterStellarFinancial-Demo")
+        self.target = DemoTarget(12345678, self.terminal, "CastleMarket-Server")
         self.enterContext(patch("first_run.runtime_directory", return_value=self.folder))
 
     def test_missing_and_installer_template_enter_setup(self):
         self.assertTrue(needs_setup(self.folder))
         self.profile.write_bytes(self.starter)
         self.assertTrue(needs_setup(self.folder))
+
+    def test_agent_binds_one_open_demo_without_changing_existing_profile(self):
+        with patch("first_run_ui.terminal_windows", return_value={self.terminal:1}) as windows, \
+                patch("first_run.inspect_demo_account", return_value=self.target) as inspect:
+            self.assertEqual(bind_open_demo(), "bound")
+            saved = self.profile.read_bytes()
+            self.assertEqual(bind_open_demo(), "verified")
+            inspect.return_value = DemoTarget(2222, self.terminal)
+            with self.assertRaises(ValueError):
+                bind_open_demo()
+            windows.return_value = {self.terminal:1, self.folder / "other":2}
+            with self.assertRaises(ValueError):
+                bind_open_demo()
+            self.assertEqual(self.profile.read_bytes(), saved)
 
     def test_invalid_existing_profile_is_preserved(self):
         for content in ("{", '{"login": 123}', '{"login": false, "terminal": "somewhere"}'):
@@ -37,7 +51,7 @@ class FirstRunTests(unittest.TestCase):
                 self.assertEqual(self.profile.read_text(), content)
 
     def test_explicit_profile_takes_precedence(self):
-        settings = {"login": 4567, "server": "Example", "terminal": str(self.terminal),
+        settings = {"login": 4567, "server": "CastleMarket-Server", "terminal": str(self.terminal),
                     "account_type": "real", "symbol": "GOLD", "max_lot": "0.02"}
         explicit = self.folder / "trade-target.json"
         explicit.write_text(json.dumps(settings))

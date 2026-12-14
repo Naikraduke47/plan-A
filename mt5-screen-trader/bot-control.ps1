@@ -128,7 +128,7 @@ function Start-Trading {
     $setup = Join-Path $PSScriptRoot 'first_run.py'
     $profile = & $python -B $setup status
     if ($LASTEXITCODE -ne 0 -or $profile -notin @('configured','unconfigured')) {
-        throw 'อ่านบัญชีที่ผูกไว้ไม่ได้ กรุณาตรวจไฟล์ trade-target.json หรือ demo-target.json ของการติดตั้งนี้'
+        throw 'รองรับเฉพาะ CastleMarket-Server และ GOLD กรุณาตรวจไฟล์ trade-target.json หรือ demo-target.json ของการติดตั้งนี้'
     }
     if ($profile -eq 'unconfigured') {
         # Keep other Starts out, but let Stop run while the owner is using MT5.
@@ -164,10 +164,14 @@ function Start-Trading {
             }
             if ($process.HasExited -or $status.state -eq 'review' -or (Test-Path -LiteralPath $stopFile)) { break }
             Start-Sleep -Milliseconds 400
-        } while ($startupTimer.Elapsed.TotalSeconds -lt 45)
+        } while ($startupTimer.Elapsed.TotalSeconds -lt 140)
         $status = Get-SessionStatus $session
+        if ($status.reason -eq 'live confirmation canceled') {
+            $null = Stop-Trading
+            return 'ยังไม่ได้ยืนยันบัญชีเงินจริง บอทหยุดอยู่ ตรวจบัญชีใน MT5 ก่อนกด Start Bot อีกครั้ง'
+        }
         if ($status.reason -eq 'wrong account, server or account type') {
-            throw 'บัญชีที่เปิดใน MT5 ไม่ตรงกับบัญชีที่ผูกไว้ กรุณาสลับไปยังบัญชีที่ผูกไว้แล้วกด Start Bot อีกครั้ง'
+            throw 'บัญชีใน MT5 เปลี่ยนระหว่างเริ่มระบบ กรุณาตรวจบัญชีแล้วกด Start Bot อีกครั้ง'
         }
         throw "เปิดบอทไม่สำเร็จ กรุณาตรวจบัญชีใน MT5 และการเชื่อมต่อ`n$($status.reason)"
     } catch {
@@ -228,6 +232,7 @@ function Install-Buttons {
         $link.IconLocation = "$icon,0"
         $link.Save()
     }
+    & (Join-Path $PSScriptRoot 'status-shortcut.ps1')
 }
 
 $mutex = [Threading.Mutex]::new($false,"Local\MT5ScreenTrader-Buttons-$userSid")

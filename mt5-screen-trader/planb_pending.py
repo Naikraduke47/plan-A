@@ -11,17 +11,32 @@ import win32gui
 
 import planb
 from demo_target import local_target
-from mt5_screen import OrderForm, Desktop, dec, ensure, mt5
+from mt5_screen import FIELD_IDS, OrderForm, Desktop, dec, ensure, mt5
 from planb_demo_check import BAR_SECONDS, expiry_utc, pending_request
 from signals import Signal, number
 
 
 class StopForm(OrderForm):
+    def stop_fields(self):
+        # Market and Stop tabs reuse control IDs but have distinct edit handles.
+        dlg = Desktop(backend="uia").window(handle=self.dialog)
+        fields = {key: dlg.child_window(auto_id=str(cid), control_type="Edit",
+                                        visible_only=True).wrapper_object()
+                  for key, cid in {**FIELD_IDS, "entry": 10424}.items()}
+        fields["tag"] = dlg.child_window(auto_id="10339", control_type="ComboBox", visible_only=True).child_window(
+            auto_id="1001", control_type="Edit", visible_only=True).wrapper_object()
+        ensure(all(win32gui.IsWindowVisible(f.handle) and win32gui.IsChild(self.dialog, f.handle)
+                   and f.is_enabled() for f in fields.values()), "pending fields unavailable")
+        ensure(fields["symbol"].get_value().split(",")[0] == self.symbol, "pending symbol changed")
+        return fields
+
     def setup_stop(self, signal, expiration):
         dlg = Desktop(backend="uia").window(handle=self.dialog)
         self.guard()
         dlg.child_window(auto_id="11118", title="Stop Order", control_type="Button").wrapper_object().invoke()
-        self.controls["entry"] = dlg.child_window(auto_id="10424", control_type="Edit").wrapper_object()
+        self.original = {}
+        self.controls = self.stop_fields()
+        self.original = {k: self.controls[k].get_value() for k in ("lots", "sl", "tp", "tag", "entry")}
         self.limit_price = dlg.child_window(auto_id="10342", control_type="Edit").wrapper_object()
         self.expiration_box = ComboBoxWrapper(dlg.child_window(auto_id="10360", control_type="ComboBox").wrapper_object().handle)
         ensure("Specified" in self.expiration_box.item_texts(), "broker does not offer specified expiration")
@@ -75,14 +90,16 @@ class StopForm(OrderForm):
 
     def verify_stop(self, signal, expiration):
         self.guard()
+        current = self.stop_fields()
+        ensure(all(f.handle == self.controls[k].handle for k, f in current.items()), "pending tab changed")
         ensure(self.controls["entry"].is_enabled() and self.controls["entry"].is_visible()
                and not self.limit_price.is_enabled(), "unexpected pending order type")
         ensure(self.expiration_box.selected_text() == "Specified" and self.date_field.is_enabled()
                and self.date_field.window_text() == datetime.fromtimestamp(expiration, timezone.utc).strftime("%d.%m.%y %H:%M"),
                "pending expiration readback differs")
         for key in ("entry", "lots", "sl", "tp"):
-            ensure(dec(self.controls[key].get_value()) == dec(getattr(signal, key)), f"pending {key} readback differs")
-        ensure(self.controls["tag"].get_value() == signal.tag, "comment readback differs")
+            ensure(dec(current[key].get_value()) == dec(getattr(signal, key)), f"pending {key} readback differs")
+        ensure(current["tag"].get_value() == signal.tag, "comment readback differs")
         ensure(win32gui.IsChild(self.dialog, self.submit) and win32gui.GetDlgCtrlID(self.submit) == self.submit_id
                and win32gui.GetWindowText(self.submit) == self.label and win32gui.IsWindowVisible(self.submit)
                and win32gui.IsWindowEnabled(self.submit), "wrong or disabled stop button")

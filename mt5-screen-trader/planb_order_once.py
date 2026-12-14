@@ -8,6 +8,7 @@ from decimal import Decimal
 from urllib.request import ProxyHandler, build_opener
 
 from entry_price import DEFAULT_MAX_ADVERSE_POINTS, points_limit
+from demo_target import SERVER, use_desktop_target
 from mt5_worker import process, worker_lock
 from receiver import PORT, STATE, SYMBOL
 from signals import Journal, Signal, number
@@ -16,6 +17,17 @@ from windows_power import prevent_idle_sleep
 
 
 DEFAULT_LOTS = Decimal("0.01")
+
+
+def fresh_levels(side, tick, gap, step):
+    """Use a fresh broker quote to build absolute levels for one test alert."""
+    bid, ask, step = map(lambda value: Decimal(str(value)), (tick.bid, tick.ask, step))
+    if side not in ("BUY", "SELL") or not 0 < gap < bid <= ask or step <= 0:
+        raise ValueError("invalid quote or test gap")
+    low, high = bid - gap, ask + gap
+    if low % step or high % step:
+        raise ValueError("levels off broker tick grid")
+    return (low, high) if side == "BUY" else (high, low)
 
 
 def alert_text(key, side, sl, tp, lots=DEFAULT_LOTS):
@@ -67,9 +79,12 @@ def recover_rounds(journal, broker):
             raise ValueError("resolve the unfinished order in the journal first")
 
 
-def run_round(args):
+def run_round(args, *, verify_exit=None):
     from mt5_screen import DemoTerminal, OrderForm, mt5
 
+    target = use_desktop_target()
+    if args.mode not in ("preview", "demo") or (target.account_type, target.server, target.symbol) != ("demo", SERVER, SYMBOL):
+        raise ValueError("requires the pinned Castle Market demo on GOLD")
     local = build_opener(ProxyHandler({}))
     with local.open(f"http://127.0.0.1:{PORT}/healthz", timeout=5) as response:
         health = json.load(response)
@@ -79,13 +94,26 @@ def run_round(args):
     with worker_lock(STATE), prevent_idle_sleep():
         journal = Journal(STATE / "alerts.sqlite3")
         stop = STATE / "mt5-worker.stop"
+        stop_stamp = stop.stat().st_mtime_ns if stop.exists() else None
+
+        def interrupted():
+            return (stop.stat().st_mtime_ns if stop.exists() else None) != stop_stamp
+
         try:
             clock = TradingClock()
             if args.mode == "demo":
                 clock.verify()
             broker = DemoTerminal()
+            if verify_exit and (stop_stamp is None or mt5.positions_get() != () or mt5.orders_get() != ()):
+                raise ValueError("Stop Bot and check demo exposure before the next test")
             recover_rounds(journal, broker)
-            stop.unlink(missing_ok=True)
+            if args.gap is not None:
+                tick = broker.quote(8, require_new=True)
+                info = mt5.symbol_info(broker.symbol)
+                if not info:
+                    raise ValueError("missing GOLD specification")
+                args.sl, args.tp = fresh_levels(args.side, tick, args.gap, info.trade_tick_size)
+                print(f"GOLD bid={tick.bid} ask={tick.ask}", flush=True)
             broker.validate(Signal("preflight", SYMBOL, args.side, time.time(), str(args.lots),
                                    str(args.sl), str(args.tp)), wait=5)
             key = secrets.token_hex(16)
@@ -95,12 +123,12 @@ def run_round(args):
             def stopped():
                 if args.mode == "demo":
                     clock.check()
-                return stop.exists() or time.monotonic() >= deadline
+                return interrupted() or time.monotonic() >= deadline
 
             print(f"{args.mode}: waiting up to {args.seconds}s for this one Price Alert "
                   f"(maximum adverse entry: {args.max_adverse_points} points).", flush=True)
             print(alert_text(key, args.side, args.sl, args.tp, args.lots), flush=True)
-            while not stop.exists() and time.monotonic() < deadline:
+            while not interrupted() and time.monotonic() < deadline:
                 if args.mode == "demo":
                     clock.check(refresh=True)
                 signal = claim(journal, key, args.mode, opened, args.side, args.sl, args.tp, args.lots)
@@ -111,6 +139,8 @@ def run_round(args):
                         row = db.execute("SELECT status,note FROM signals WHERE id=?",
                                          (signal.signal_id,)).fetchone()
                     print(row["status"], row["note"], flush=True)
+                    if row["status"] == "filled" and verify_exit:
+                        verify_exit(broker, signal, row["note"], interrupted)
                     return 0 if row["status"] in ("previewed", "filled") else 1
                 time.sleep(0.15)
             print("Round ended before a matching alert arrived.", flush=True)
@@ -123,8 +153,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("preview", "demo"))
     parser.add_argument("--side", required=True, choices=("BUY", "SELL"))
-    parser.add_argument("--sl", type=number, required=True)
-    parser.add_argument("--tp", type=number, required=True)
+    parser.add_argument("--sl", type=number)
+    parser.add_argument("--tp", type=number)
+    parser.add_argument("--gap", type=number, help="Price distance below fresh bid and above fresh ask instead of --sl/--tp")
     parser.add_argument("--lots", type=number, default=DEFAULT_LOTS, help="Exact lot size for this one round")
     parser.add_argument("--max-adverse-points", type=points_limit, default=DEFAULT_MAX_ADVERSE_POINTS,
                         help="Maximum adverse entry in broker points for this round (default: %(default)s).")
@@ -132,7 +163,12 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.seconds <= 600:
         parser.error("--seconds must be between 1 and 600")
-    if (args.side == "BUY" and args.sl >= args.tp) or (args.side == "SELL" and args.tp >= args.sl):
+    if args.gap is not None:
+        if args.sl is not None or args.tp is not None:
+            parser.error("choose --gap or --sl and --tp")
+    elif args.sl is None or args.tp is None:
+        parser.error("supply --gap or both --sl and --tp")
+    elif (args.side == "BUY" and args.sl >= args.tp) or (args.side == "SELL" and args.tp >= args.sl):
         parser.error("protective levels do not match the side")
     try:
         return run_round(args)

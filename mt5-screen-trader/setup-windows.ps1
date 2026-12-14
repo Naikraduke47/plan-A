@@ -41,5 +41,5 @@ $targetPath = Join-Path $runtime 'demo-target.json'
 if (!(Test-Path -LiteralPath $targetPath)) {
     [IO.File]::Copy((Join-Path $PSScriptRoot 'demo-target.example.json'), $targetPath, $false)
 }
-Write-Host "Environment checked. Set the intended demo login and terminal in $targetPath."
+Write-Host 'Environment checked. After the owner signs in to one Castle demo, run first_run.py bind-open-demo.'
 Write-Host 'Next: follow START-HERE.md. No receiver, tunnel or worker has been started by setup.'

@@ -3,33 +3,23 @@ import argparse
 import json
 import time
 from contextlib import closing
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from decimal import Decimal
 
 import planb
-from demo_target import local_target
+from planb import BAR_SECONDS, THAI, expiry_utc
+from demo_target import SERVER, SYMBOL, local_target
 from mt5_screen import DemoTerminal, ensure, mt5, validate_volume
 from receiver import STATE
 from signals import Journal, number
 
-THAI = timezone(timedelta(hours=7))
 LOT = Decimal("0.01")
-BAR_SECONDS = 180
-
-
-def expiry_utc(clock, received, now):
-    # This indicator emits at M3 close and expires exactly one bar later.
-    expected = (int(received) // BAR_SECONDS + 1) * BAR_SECONDS
-    ensure(datetime.fromtimestamp(expected, THAI).strftime("%H:%M:%S") == clock,
-           "expiry does not match the next M3 close")
-    ensure(-5 <= now - received <= 60 and now < expected, "late PREP")
-    return expected
 
 
 def check_pending(broker, event, received):
     broker.account()
-    ensure(broker.symbol == "XAUUSD" and local_target().server == "InterStellarFinancial-Demo",
-           "requires the pinned InterStellar XAUUSD demo")
+    ensure(broker.symbol == SYMBOL and local_target().server == SERVER and local_target().account_type == "demo",
+           "requires the pinned Castle Market GOLD demo")
     request = pending_request(broker, event, received, LOT)
     broker.account()
     result = mt5.order_check(request)
@@ -42,7 +32,7 @@ def pending_request(broker, event, received, lots):
     broker.account()
     ensure(event["symbol"] == "XAUUSD" and event["side"] in ("BUY", "SELL"), "unexpected instrument or side")
     ensure(mt5.orders_get(symbol=broker.symbol) == () and mt5.positions_get(symbol=broker.symbol) == (),
-           "XAUUSD already has an order/position or terminal query failed")
+           "GOLD already has an order/position or terminal query failed")
     tick = broker.quote(6, require_new=True)
     now = time.time()
     expiry = expiry_utc(event["expires_thai"], received, now)
@@ -68,21 +58,29 @@ def pending_request(broker, event, received, lots):
                    expiration=expiry + offset, type_filling=mt5.ORDER_FILLING_RETURN)
 
 
+def sample_pending(broker, side):
+    """Build an indicator event in XAUUSD. MT5 order fields use the pinned GOLD symbol."""
+    tick = broker.quote(6, require_new=True)
+    info = mt5.symbol_info(broker.symbol)
+    step = Decimal(str(info.trade_tick_size))
+    gap = max(Decimal(10), Decimal(str(info.point)) * (info.trade_stops_level + 100))
+    gap = (gap / step).to_integral_value(rounding="ROUND_CEILING") * step
+    sign = 1 if side == "BUY" else -1
+    price = Decimal(str(tick.ask if sign == 1 else tick.bid)) + sign * gap
+    now = time.time()
+    expiry = (int(now) // BAR_SECONDS + 1) * BAR_SECONDS
+    if expiry - now < 20:
+        raise ValueError("too close to M3 expiry; retry after the next bar")
+    event = dict(stage="PREP", symbol="XAUUSD", side=side, entry=str(price),
+                 sl=str(price - sign * gap), tp=str(price + sign * gap),
+                 expires_thai=datetime.fromtimestamp(expiry, THAI).strftime("%H:%M:%S"))
+    return event, now
+
+
 def self_check():
     broker = DemoTerminal()
     for side in ("BUY", "SELL"):
-        tick = broker.quote(6, require_new=True)
-        info = mt5.symbol_info(broker.symbol)
-        step = Decimal(str(info.trade_tick_size))
-        gap = max(Decimal(10), Decimal(str(info.point)) * (info.trade_stops_level + 100))
-        gap = (gap / step).to_integral_value(rounding="ROUND_CEILING") * step
-        sign = 1 if side == "BUY" else -1
-        price = Decimal(str(tick.ask if sign == 1 else tick.bid)) + sign * gap
-        now = time.time()
-        expiry = (int(now) // BAR_SECONDS + 1) * BAR_SECONDS
-        event = dict(stage="PREP", symbol=broker.symbol, side=side, entry=str(price),
-                     sl=str(price - sign * gap), tp=str(price + sign * gap),
-                     expires_thai=datetime.fromtimestamp(expiry, THAI).strftime("%H:%M:%S"))
+        event, now = sample_pending(broker, side)
         status, note = check_pending(broker, event, now)
         print(status, note, flush=True)
         ensure(status == "checked", "pending order preflight failed")

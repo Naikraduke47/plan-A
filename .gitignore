@@ -22,6 +22,9 @@ mt5-worker.lock
 
 # Account settings and credentials
 demo-target.json
+trade-target*.json
+ngrok-cli-domain.txt
+/INSTALL-RESULT-*.md
 webhook-url.txt
 route.key
 ngrok-token.dpapi

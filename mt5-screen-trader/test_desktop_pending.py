@@ -9,18 +9,51 @@ from unittest.mock import Mock, patch
 from demo_target import DemoTarget
 import planb
 from planb_demo_check import THAI
-from planb_pending import PendingFeed
+from planb_pending import PendingFeed, StopForm
 from signals import Journal
 
 
 class PendingSessionTests(unittest.TestCase):
+    def test_cancel_message_matches_only_the_test_price(self):
+        from types import SimpleNamespace
+        from demo_pending_once import messages
+        for side, volume in (("BUY", "0.01"), ("SELL", "0.02")):
+            a, b = map(planb.parse_message, messages(side, SimpleNamespace(ask=3700.42, bid=3700), 1800000180))
+            self.assertEqual(a["lots"], volume)
+            self.assertEqual(b, dict(symbol="XAUUSD", stage="CANCEL", entry=a["entry"], side=side))
+
+    def test_expired_or_filled_is_never_a_successful_cancel(self):
+        import demo_pending_once as once
+        item = {"tag": "test-id"}
+        db = Mock()
+        order = Mock(ticket=987, comment="test-id", time_done=100)
+        with patch.object(once, "matching_order", return_value=987), \
+                patch.object(once.mt5, "history_orders_get", return_value=(order,)), \
+                patch.object(once.mt5, "positions_get", return_value=()), \
+                patch.object(once.mt5, "orders_get", return_value=()):
+            for state in (once.mt5.ORDER_STATE_EXPIRED, once.mt5.ORDER_STATE_FILLED):
+                order.state = state
+                with self.assertRaisesRegex(ValueError, "NOT canceled"):
+                    once.verify_cancel(self.broker, db, item, 987, {"expiration": 120}, self.bar + 10)
+                db.execute.assert_not_called()
+            order.state = once.mt5.ORDER_STATE_CANCELED
+            once.verify_cancel(self.broker, db, item, 987, {"expiration": 120}, self.bar + 10)
+            db.execute.assert_called_once()
+
+    def test_changed_tab_handles_block_dispatch_even_with_matching_text(self):
+        form = Mock()
+        form.controls = {"sl": Mock(handle=10)}
+        form.stop_fields.return_value = {"sl": Mock(handle=12)}
+        with self.assertRaisesRegex(ValueError, "pending tab changed"):
+            StopForm.verify_stop(form, Mock(), 0)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.journal = Journal(Path(temp.name) / "alerts.db")
         self.bar = 1800000000
         self.target = DemoTarget(1234, Path("terminal64.exe"))
-        self.broker = Mock(symbol="XAUUSD")
+        self.broker = Mock(symbol="GOLD")
         self.enterContext(patch("planb_pending.local_target", return_value=self.target))
         self.enterContext(patch("time.time", return_value=self.bar + 2))
         self.feed = PendingFeed(self.journal, self.broker, self.bar - 1)
