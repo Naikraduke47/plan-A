@@ -237,7 +237,7 @@ def clock_status():
 
 def main():
     root = tk.Tk()
-    root.title("Bot Status  •  Castle Market")
+    root.title("Bot Status  •  NONG ZUUS")
     root.configure(bg="white")
     root.option_add("*Font", "{Leelawadee UI} 11")
     width = int(root.winfo_fpixels("3.85i"))
