@@ -70,6 +70,18 @@ class PendingSessionTests(unittest.TestCase):
         with closing(self.journal.connect()) as db:
             return [r[0] for r in db.execute("SELECT status FROM desktop_pending")]
 
+    def test_restart_inside_bar_explains_skipped_prep_without_dispatch(self):
+        from activity import reason_text
+        feed = PendingFeed(self.journal, self.broker, self.bar + 1)
+        planb.record(self.journal, self.event)
+        feed.poll(lambda: False)
+        self.click.assert_not_called()
+        self.form.open.assert_not_called()
+        self.assertEqual(self.status(), ["skipped"])
+        with closing(self.journal.connect()) as db:
+            note = db.execute("SELECT note FROM desktop_pending").fetchone()[0]
+        self.assertIn("แท่งถัดไป", reason_text(note))
+
     def test_duplicate_prep_and_filled_notification_submit_once(self):
         for event in (self.event, self.event, dict(self.event, stage="FILLED")):
             planb.record(self.journal, event)

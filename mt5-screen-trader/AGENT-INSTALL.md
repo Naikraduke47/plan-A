@@ -157,7 +157,7 @@ Get-Content -LiteralPath (Join-Path $runtime 'receiver\webhook-url.txt') -Raw | 
 | TEST จาก TradingView | … | `signal_id` ตรงกับ Alert Log และสถานะบนเครื่องเป็น `recorded` |
 | BUY 0.02 และ SELL 0.01 | … | ตรวจเลขไม้ ราคา SL TP ล็อต และประวัติปิดครบแต่ละไม้ |
 | Buy Stop 0.01 และ Sell Stop 0.02 | … | เทียบ PREP กับ CANCEL และเลขไม้ Canceled ก่อนหมดอายุ ตรวจยอดค้าง |
-| การควบคุมด้วย Desktop | … | พบ Start Bot, Stop Bot และ Bot Status ที่ชี้มาที่ซอร์สที่ติดตั้ง และ DesktopBotState แสดงสถานะหยุด |
+| การควบคุมด้วย Desktop | … | พบ ไอคอน NONG ZUUS. ที่ชี้มาที่ซอร์สที่ติดตั้ง และ DesktopBotState แสดงสถานะหยุด |
 | งานเริ่มอัตโนมัติเดิม | … | ตรวจ Startup และ CheckStartup ว่างานนี้ไม่มีหรือปิดใช้งาน หากทดสอบล็อกอินใหม่ให้บันทึกผลจริงก่อนกด Start |
 | PlanB สด | … | ชนิดเหตุการณ์และเวลารับ หรือ “รอ” |
 | เครื่องเดิมตอนส่งมอบ / ข้อค้าง | … | ติดตั้งครั้งแรก / สลับแล้ว / ย้อนกลับแล้ว / รอสลับ |

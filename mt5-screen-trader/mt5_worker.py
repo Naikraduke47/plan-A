@@ -2,6 +2,7 @@
 import argparse
 import json
 import msvcrt
+import os
 import re
 import time
 from contextlib import ExitStack, contextmanager
@@ -165,6 +166,7 @@ def run(state, mode, max_adverse_points=None):
 
 
 def run_desktop(state, session):
+    from activity import update_book
     from demo_target import use_desktop_target
     from mt5_screen import DemoTerminal, OrderForm, mt5
     from planb_pending import PendingFeed
@@ -185,6 +187,9 @@ def run_desktop(state, session):
             resources.enter_context(prevent_idle_sleep())
             details["idle_sleep_request"] = True
             target = use_desktop_target(for_session=True)
+            expected = os.environ.get("NONG_ZUUS_EXPECTED_ACCOUNT")
+            if expected and expected != target.identity:
+                raise ValueError("wrong account, server or account type")
             clock = TradingClock()
             digits = str(target.login)
             details.update(account="****" + (digits[-2:] if len(digits) > 2 else ""), server=target.server,
@@ -250,7 +255,10 @@ def run_desktop(state, session):
                         time.sleep(0.5)
                     continue
                 if time.monotonic() >= renew_at:
+                    update_book(mt5, broker, journal.path, details)
                     broker.account()
+                    if stop.exists():
+                        break
                     details["clock_offset_s"] = clock.offset
                     journal.desktop_update(session, started, "running", details, mode)
                     renew_at = time.monotonic() + 4
@@ -278,15 +286,11 @@ def run_desktop(state, session):
             raise
         finally:
             details["idle_sleep_request"] = False
+            details.update(positions=None, orders=None, book_time=None, latest=None)
             journal.desktop_update(session, started, final_state, details)
             try:
                 if broker:
-                    broker.account()
-                    for key, query in (("positions", mt5.positions_get), ("orders", mt5.orders_get)):
-                        rows = query(symbol=broker.symbol)
-                        details[key] = len(rows) if rows is not None else None
-            except (RuntimeError, ValueError):
-                pass
+                    update_book(mt5, broker, journal.path, details)
             finally:
                 mt5.shutdown()
                 journal.desktop_update(session, started, final_state, details)

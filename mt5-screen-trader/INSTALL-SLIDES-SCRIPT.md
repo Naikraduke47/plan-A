@@ -108,7 +108,7 @@ $botPython = Join-Path $env:LOCALAPPDATA 'MT5ScreenTrader\venv\Scripts\python.ex
 | ตัวรับและ TEST | โหมดจาก `/healthz` และเวลาของ `recorded tv-test-…` |
 | Alert ของ PlanB | เวลาและชนิดเหตุการณ์ที่ตรงกัน หรือสถานะรอ Alert แรก |
 
-จบการสอนด้วยการติดตั้ง DesktopControls ให้ผู้เรียนเห็นปุ่ม Start Bot และ Stop Bot และตรวจสถานะหยุดตาม [ขั้นส่งมอบ](INSTALL-FROM-LINK.md) ตอนทำภาพสาธิตให้ปิดบัง Webhook URL เต็ม เลขบัญชี โทเคนและรหัสยืนยัน
+จบการสอนด้วยการติดตั้ง DesktopControls ให้ผู้เรียนเห็นปุ่ม เริ่มทำงาน และ หยุดทำงาน และตรวจสถานะหยุดตาม [ขั้นส่งมอบ](INSTALL-FROM-LINK.md) ตอนทำภาพสาธิตให้ปิดบัง Webhook URL เต็ม เลขบัญชี โทเคนและรหัสยืนยัน
 
 ## 10 พักระบบและย้อนกลับเมื่อจำเป็น
 
@@ -130,6 +130,6 @@ $botPython = Join-Path $env:LOCALAPPDATA 'MT5ScreenTrader\venv\Scripts\python.ex
 อ่าน AGENTS.md และทำตาม AGENT-INSTALL.md ตั้งแต่ตรวจเครื่องจนส่งมอบ ใช้ขั้นตอนย้อนกลับใน WINDOWS-CUTOVER.md หากต้องคืนปลายทางเดิม
 ลงมือติดตั้งและตรวจผลเองทุกขั้นที่ทำได้ ให้ฉันลงชื่อเข้าบัญชีหรือยืนยันบัญชีเดโมเมื่อจำเป็น
 ใช้ผลจริงเป็นเกณฑ์ผ่าน ถ้าขั้นใดติดขัดให้แก้สาเหตุในขอบเขตงานก่อนเดินขั้นที่ต้องพึ่งผลนั้น
-ทดสอบ TEST ใน record-only และ preview ด้วย check_demo.py จากนั้นสร้างสองไอคอนบน Desktop และส่งมอบในสถานะหยุด
+ทดสอบ TEST ใน record-only และ preview ด้วย check_demo.py จากนั้นสร้างไอคอน NONG ZUUS. อันเดียวบน Desktop และส่งมอบในสถานะหยุด
 รายงานผลติดตั้ง ฟอร์ม TEST และ PlanB สดแยกกัน ระบุสิ่งที่ยังยืนยันไม่ได้โดยไม่เผยข้อมูลส่วนตัว
 ```

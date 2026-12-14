@@ -1,29 +1,19 @@
 """Thai desktop diagnostics. Opening or refreshing this window never starts MT5 or the bot."""
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 import json
-import os
-from pathlib import Path
 import re
 import sqlite3
-import subprocess
-import sys
-import time
-import tkinter as tk
-from tkinter import messagebox
 from urllib.request import build_opener, ProxyHandler
-import webbrowser
 
+from activity import read_events
 from demo_target import DemoTarget, read_target, read_trade_target
 from first_run import needs_setup
 from receiver import STATE, PORT
 from signals import Journal
 from trading_clock import TradingClock, ClockError
 
-ROOT = Path(__file__).parent
-COLORS = ("#936012", "#006956", "#b22f28")
 MODES = {"stopped": "หยุดอยู่", "running": "กำลังทำงาน", "clock-paused": "พักส่งคำสั่งเพื่อตรวจเวลา",
          "confirming": "รอเจ้าของยืนยันบัญชีจริง • ยังไม่ส่งคำสั่ง",
          "starting": "กำลังเริ่ม", "review": "ต้องตรวจสอบ MT5", "unknown": "ตรวจสถานะไม่ได้"}
@@ -88,7 +78,8 @@ def latest_pending(path, identity):
 
 def account_label(login, kind):
     digits = str(login)
-    return ("เดโม" if kind == "demo" else "บัญชีจริง") + " ••••" + (digits[-2:] if len(digits) > 2 else "")
+    return ("บัญชีทดลอง" if kind == "demo" else "บัญชีเงินจริง") + "  ••••" + (
+        digits[-4:] if len(digits) > 4 else digits[-2:] if len(digits) > 2 else "")
 
 
 @dataclass(frozen=True)
@@ -96,6 +87,7 @@ class TerminalStatus:
     issue: str = ""
     account: str = "ยังไม่พบบัญชี"
     real: bool = False
+    identity: str = ""
 
 
 @dataclass(frozen=True)
@@ -103,39 +95,47 @@ class Snapshot:
     mode: str
     terminal: TerminalStatus
     rows: dict
+    health: str = "offline"
+    session: str = ""
+    details: dict = field(default_factory=dict)
+    events: tuple = ()
+    order: object = None
+    configured: bool = False
+    stop_set: bool = False
+    stop_token: str = ""
 
 
 def mt5_status(target, session_key=None):
-    # Read only the existing terminal's title. MT5 initialization can launch a closed terminal.
+    # Never initialize MT5 from this window. That could open a closed terminal.
     import win32gui
     from first_run_ui import terminal_windows
     try:
         hwnd = terminal_windows().get(target.terminal)
         if not hwnd:
-            return TerminalStatus("เปิด MT5 ที่ใช้ติดตั้ง แล้วล็อกอินบัญชีที่ต้องการ")
+            return TerminalStatus("เปิด MT5 ตัวที่ใช้ติดตั้ง แล้วเข้าสู่ระบบ")
         title = win32gui.GetWindowText(hwnd)
     except (OSError, win32gui.error):
-        return TerminalStatus("อ่านหน้าต่าง MT5 ไม่ได้ กดรายละเอียดแล้วตรวจใหม่")
+        return TerminalStatus("อ่านหน้าต่าง MT5 ไม่ได้ กรุณาตรวจ MT5")
     match = re.match(r"^([0-9]+) - ([^:]+): (Demo|Real) Account - ", title)
     if not match:
         return TerminalStatus("ตรวจบัญชีใน MT5 และเลือกภาษาอังกฤษ")
     login, server, kind = match.groups()
     kind = kind.lower()
+    identity = DemoTarget(int(login), target.terminal, server, kind).identity
     issue = ""
     if server != target.server:
         issue = "กรุณาสลับเป็น CastleMarket-Server ใน MT5"
-    elif session_key and DemoTarget(int(login), target.terminal, server, kind).identity != session_key:
-        issue = "บัญชีเปลี่ยน กด Stop Bot ก่อนเริ่มรอบใหม่"
+    elif session_key and identity != session_key:
+        issue = "บัญชีเปลี่ยน กดหยุดทำงานก่อนเริ่มใหม่"
     elif not title[match.end():].startswith("Hedge - ") or " - [GOLD," not in title:
         issue = "ใช้บัญชี Hedging และเปิดกราฟ GOLD"
-    return TerminalStatus(issue, account_label(login, kind), kind == "real")
+    return TerminalStatus(issue, account_label(login, kind), kind == "real", identity)
 
 
 def inspect_state(state):
     db = state / "alerts.sqlite3"
     session = state / "desktop-session.txt"
-    mode = "stopped"
-    details = {}
+    sid, mode, details = "", "stopped", {}
     if session.exists():
         sid = session.read_text().strip()
         mode = "unknown"
@@ -144,15 +144,17 @@ def inspect_state(state):
             mode = details["state"]
     health = "offline"
     try:
-        with build_opener(ProxyHandler({})).open(f"http://127.0.0.1:{PORT}/healthz", timeout=1) as response:
+        with build_opener(ProxyHandler({})).open(f"http://127.0.0.1:{PORT}/healthz", timeout=0.7) as response:
             data = json.load(response)
+            health = "unknown"
             if data.get("service") == "mt5-demo-receiver" and data.get("result") == "online":
-                health = data.get("mode")
-            else:
-                health = "unknown"
+                health = data.get("mode", "unknown")
     except OSError:
         pass
-    if mode == "running" and ((state / "mt5-worker.stop").exists() or health not in ("demo", "live")):
+    stop_set = (state / "mt5-worker.stop").exists()
+    token = state / "desktop-last-stop.txt"
+    stop_token = token.read_text().strip() if token.is_file() else "none"
+    if mode == "running" and stop_set:
         mode = "unknown"
     if mode == "stopped" and health not in ("offline", "record-only"):
         mode = "unknown"
@@ -163,234 +165,78 @@ def inspect_state(state):
                            {"offline": "ปิดอยู่", "record-only": "บันทึกอย่างเดียว", "demo": "โหมดเดโม",
                             "live": "กำลังรับสัญญาณบัญชีจริง"}.get(health, "ตรวจไม่ได้")),
     }
-    identity = None
-    terminal = TerminalStatus("กดรายละเอียด แล้วเลือกผูกเดโม Castle Market", "ยังไม่ผูกเดโม")
+    terminal = TerminalStatus("ให้ผู้ติดตั้งผูกเดโม Castle Market ก่อน", "ยังไม่ผูกบัญชี")
     try:
         rt = state.parent
         if needs_setup(rt):
-            profile = (0, "ยังไม่ผูกเดโม • หากยังไม่มี ให้สร้างเดโม Hedging กับ Castle Market ก่อน")
+            profile = (0, "ยังไม่ผูกเดโม")
         else:
             trade = rt / "trade-target.json"
-            t = read_trade_target(trade) if trade.exists() else read_target(rt / "demo-target.json")
+            target = read_trade_target(trade) if trade.exists() else read_target(rt / "demo-target.json")
             session_key = details.get("account_key") if mode in ("confirming", "running", "clock-paused") else None
-            identity = session_key or t.identity
-            profile = (1 if t.account_type == "demo" else 2,
-                       f"{account_label(t.login, t.account_type)}  •  {t.server} / {t.symbol}")
-            terminal = mt5_status(t, session_key)
-            if session_key:
-                kind = details.get("account_type")
-                suffix = details.get("account", "")
-                if kind in ("real","demo") and re.fullmatch(r"\*{4}[0-9]{0,2}", suffix):
-                    profile = (2 if kind == "real" else 1,
-                               ("บัญชีจริง " if kind == "real" else "เดโม ") + suffix + " • เฉพาะรอบนี้")
+            profile = (1, "ตั้งค่าแล้ว")
+            terminal = mt5_status(target, session_key)
     except (OSError, ValueError, TypeError, KeyError):
-        profile = (2, "ตรวจไฟล์บัญชีและตำแหน่ง MT5 • รองรับเฉพาะ Castle Market")
+        profile = (2, "ให้ผู้ติดตั้งตรวจบัญชีและตำแหน่ง MT5")
         terminal = TerminalStatus(profile[1])
     rows["บัญชีที่ตั้งไว้"] = profile
-    test = latest_test(db)
-    rows["TEST ล่าสุด"] = (0, "ยังไม่มี TEST" if not test else "  •  ".join(test))
-    rows["ผลส่งเดโมล่าสุด"] = latest_demo_order(db)
-    rows["Pending ล่าสุด"] = latest_pending(db, identity)
-    return Snapshot(mode, terminal, rows)
-
-
-def summary(snapshot, clock):
-    """Return the headline, its color index and one next step, independent of historical orders."""
-    mode, terminal = snapshot.mode, snapshot.terminal
-    if mode == "review":
-        return "ต้องตรวจสอบ MT5", 2, "ตรวจออเดอร์และประวัติใน MT5 ก่อนเริ่มใหม่"
-    if mode not in ("running", "stopped", "starting", "confirming", "clock-paused"):
-        return "ตรวจสถานะไม่ได้", 2, "กดรายละเอียด แล้วเลือกตรวจใหม่"
-    if mode == "confirming":
-        return "รอยืนยันบัญชีจริง", 2, terminal.issue or "ยังไม่ส่งคำสั่ง ตรวจบัญชีก่อนยืนยันใช้เงินจริง"
-    if mode == "clock-paused":
-        return "บอทพักส่งคำสั่ง", 2, terminal.issue or (
-            clock[1] if clock and clock[0] == 2 else "รอบอทตรวจเวลา Windows อีกครั้ง")
-    title = "บอท" + MODES[mode]
-    if terminal.issue:
-        return title, 2, terminal.issue
-    if not clock:
-        return title, 0, "กำลังตรวจเวลา Windows…"
-    if clock[0] != 1:
-        return title, 2, clock[1]
-    if mode == "stopped":
-        if terminal.real:
-            return title, 2, "เมื่อกด Start Bot ต้องยืนยันใช้เงินจริงทุกครั้ง"
-        return title, 0, "เริ่มด้วยไอคอน Start Bot บนเดสก์ท็อป"
-    if mode == "starting":
-        return title, 0, "รอตรวจสอบบัญชีใน MT5"
-    if terminal.real:
-        return title, 2, "กำลังใช้เงินจริง กด Stop Bot ก่อนสลับบัญชี"
-    return title, 1, "กด Stop Bot ก่อนสลับบัญชีใน MT5"
+    events, last = (), None
+    if not terminal.issue and terminal.identity:
+        try:
+            events = tuple(read_events(db, terminal.identity))
+            last = next(iter(read_events(db, terminal.identity, orders_only=True)), None)
+        except (sqlite3.Error, ValueError, TypeError, AttributeError):
+            events = None
+    if details.get("account_key") != terminal.identity or terminal.issue:
+        details = {}
+    configured = (state / "webhook-url.txt").is_file() and (state / "route.key").is_file()
+    return Snapshot(mode, terminal, rows, health, sid, details, events, last, configured, stop_set, stop_token)
 
 
 def clock_status():
     clock = TradingClock()
     try:
         clock.verify()
-        return 1, f"ผ่าน • เวลาต่าง {abs(clock.offset):.3f} วินาที"
+        return 1, "เวลาเครื่องถูกต้อง"
     except ClockError as exc:
         if "Clock offset" in str(exc):
-            return 2, "คลาดเกิน 2 วินาที • เปิดตั้งเวลาแล้วกด Sync now"
-        return 2, "ยืนยันเวลาไม่ได้ • ตรวจอินเทอร์เน็ตแล้วลองใหม่"
+            return 2, "เวลาเครื่องไม่ตรง กดแก้ไขเวลาแล้วเลือก Sync now"
+        return 2, "ตรวจเวลาไม่ได้ กรุณาตรวจอินเทอร์เน็ต"
 
 
-def main():
-    root = tk.Tk()
-    root.title("Bot Status  •  NONG ZUUS.")
-    root.configure(bg="white")
-    root.option_add("*Font", "{Leelawadee UI} 11")
-    width = int(root.winfo_fpixels("3.85i"))
-    root.minsize(width, 1)
-    root.resizable(False, False)
-    main_panel = tk.Frame(root, bg="white", padx=22, pady=16)
-    main_panel.pack(fill="x")
-    headline = tk.Label(main_panel, bg="white", fg="#142c43", anchor="w",
-                        text="กำลังตรวจสถานะ…", font=("Leelawadee UI", 17, "bold"))
-    headline.pack(fill="x")
-    account = tk.Label(main_panel, bg="white", fg="#142c43", anchor="w",
-                       text="MT5    —", font=("Leelawadee UI", 12, "bold"))
-    account.pack(fill="x", pady=(6, 2))
-    hint = tk.Label(main_panel, bg="white", fg="#485d70", anchor="w", justify="left",
-                    wraplength=width - 54)
-    hint.pack(fill="x")
-    footer = tk.Frame(root, bg="#f1f5fa", padx=18, pady=7)
-    footer.pack(fill="x")
-    note = tk.Label(footer, bg="#f1f5fa", fg="#53687a", font=("Leelawadee UI", 10))
-    note.pack(side="left")
-    details = tk.Frame(root, bg="#f1f5fa")
-
-    def toggle_details():
-        if details.winfo_manager():
-            details.pack_forget()
-            toggle.configure(text="รายละเอียด  ▾")
-        else:
-            details.pack(fill="x")
-            toggle.configure(text="ซ่อนรายละเอียด  ▴")
-
-    toggle = tk.Button(footer, text="รายละเอียด  ▾", command=toggle_details, relief="flat",
-                       bg="#f1f5fa", fg="#105e94", cursor="hand2", font=("Leelawadee UI", 11, "bold"))
-    toggle.pack(side="right")
-    content = tk.Frame(details, bg="white", padx=12, pady=6)
-    content.pack(padx=14, fill="x")
-    fields = {}
-    for i, key in enumerate(("ตัวรับในเครื่อง", "บัญชีที่ตั้งไว้", "เวลา Windows", "TEST ล่าสุด",
-                             "ผลส่งเดโมล่าสุด", "Pending ล่าสุด")):
-        caption = "บัญชีอ้างอิง" if key == "บัญชีที่ตั้งไว้" else key
-        tk.Label(content, text=caption, bg="white", fg="#38485b").grid(row=i, column=0, sticky="nw", pady=2)
-        label = tk.Label(content, text="กำลังตรวจ…", bg="white", anchor="w", justify="left",
-                         wraplength=int(width * 0.58))
-        label.grid(row=i, column=1, sticky="w", padx=(10, 0), pady=2)
-        fields[key] = label
-    tools = tk.Frame(details, bg="#f1f5fa")
-    tools.pack(fill="x", padx=10, pady=5)
-    pool = ThreadPoolExecutor(2)
-    tasks = {}
-    report = {}
-    snapshot = None
-    last_clock = -60
-
-    def put(k, status):
-        report[k] = status
-        if k in fields:
-            fields[k].configure(text=status[1], fg=COLORS[status[0]])
-
-    def render():
-        if snapshot is None:
-            return
-        title, color, instruction = summary(snapshot, report.get("เวลา Windows"))
-        headline.configure(text="●  " + title, fg=COLORS[color])
-        account.configure(text="MT5    " + snapshot.terminal.account,
-                          fg=COLORS[2] if snapshot.terminal.real else "#142c43")
-        hint.configure(text=instruction, fg=COLORS[2] if color == 2 else "#485d70")
-
-    def refresh():
-        nonlocal last_clock
-        if "state" not in tasks:
-            tasks["state"] = pool.submit(inspect_state, STATE)
-        if "clock" not in tasks and time.monotonic() - last_clock >= 60:
-            tasks["clock"] = pool.submit(clock_status)
-            last_clock = time.monotonic()
-
-    def poll():
-        nonlocal snapshot
-        for task, future in list(tasks.items()):
-            if not future.done():
-                continue
-            del tasks[task]
-            try:
-                result = future.result()
-                if task == "state":
-                    snapshot = result
-                    for k, status in result.rows.items():
-                        put(k, status)
-                    note.configure(text="ตรวจล่าสุด " + time.strftime("%H:%M:%S"))
-                elif task == "clock":
-                    put("เวลา Windows", result)
-                else:
-                    lines = [s for s in result.stdout.splitlines() if s.startswith(("passed ", "checking "))]
-                    messagebox.showinfo("ผลซ้อมฟอร์ม", "\n".join(lines) + ("\nผ่านครบ • ไม่ได้ส่งคำสั่ง" if result.returncode == 0
-                        else "\nซ้อมไม่ครบ • ตรวจเวลา บัญชีเดโม ราคา และประวัติ MT5 แล้วลองใหม่"))
-            except Exception:
-                if task == "state":
-                    snapshot = Snapshot("unknown", TerminalStatus(), {})
-                    note.configure(text="ตรวจสถานะไม่สำเร็จ")
-                    for k in ("บอท", *fields):
-                        if k != "เวลา Windows":
-                            put(k, (2, "ตรวจไม่ได้ • ลองใหม่"))
-                elif task == "clock":
-                    put("เวลา Windows", (2, "ตรวจเวลาไม่ได้ กดรายละเอียดแล้วตรวจใหม่"))
-                else:
-                    messagebox.showerror("ผลซ้อมฟอร์ม", "ตรวจผลซ้อมไม่ได้ กรุณาตรวจ MT5")
-            render()
-        root.after(250, poll)
-
-    def cycle():
-        refresh()
-        root.after(5000, cycle)
-
-    def retry():
-        nonlocal last_clock
-        last_clock = -60
-        refresh()
-
-    def copy():
-        # Only fixed diagnostic labels and state. Never copy paths, account IDs or webhook credentials.
-        root.clipboard_clear()
-        root.clipboard_append("\n".join(k + "  " + v[1].split("  •  tv-test-")[0]
-            for k, v in report.items() if k not in ("ผลส่งเดโมล่าสุด", "บัญชีที่ตั้งไว้", "บัญชีใน MT5")))
-        messagebox.showinfo("รายงาน", "คัดลอกแล้ว • วางให้ผู้สอนตรวจได้ ยังไม่ได้ส่งออกจากเครื่อง")
-
-    def rehearse():
-        if "forms" in tasks:
-            return
-        if report.get("บอท") != (0, MODES["stopped"]) or report.get("บัญชีที่ตั้งไว้", (0,))[0] != 1:
-            messagebox.showwarning("ยังไม่พร้อม", "ผูกเดโม Castle Market แล้วกด Stop Bot ก่อนซ้อม")
-            return
-        if messagebox.askokcancel("ซ้อมเดโม", "เปิด MT5 ภาษาอังกฤษที่กราฟ GOLD ปิดหน้าต่างคำสั่งอื่นและหยุดบอทอื่นก่อน\n"
-                                   "จะเปิดและปิดฟอร์ม 4 ครั้งโดยไม่ส่งออเดอร์ กรุณาเว้นการใช้ MT5 ระหว่างซ้อม"):
-            tasks["forms"] = pool.submit(subprocess.run, [sys.executable, "-B", str(ROOT / "preview_orders.py")],
-                                         capture_output=True, text=True, errors="replace", creationflags=subprocess.CREATE_NO_WINDOW)
-
-    def bind():
-        if report.get("บอท") == (0, MODES["stopped"]) and report.get("บัญชีที่ตั้งไว้", (2,))[0] == 0:
-            subprocess.Popen([sys.executable, "-B", str(ROOT / "first_run.py"), "setup"])
-        else:
-            messagebox.showinfo("ผูกเดโม", "ใช้ได้เมื่อบอทหยุดและยังไม่มีบัญชีที่ผูกไว้เท่านั้น")
-
-    def chart():
-        webbrowser.open("https://www.tradingview.com/chart/")
-
-    for i, (name, command) in enumerate([("ตรวจใหม่", retry), ("ตั้งเวลา Windows", lambda: os.startfile("ms-settings:dateandtime")),
-            ("เปิด TradingView", chart), ("ผูกเดโม", bind), ("ซ้อม 4 ฟอร์ม", rehearse), ("คัดลอกรายงาน", copy)]):
-        tk.Button(tools, text=name, command=command, bg="#e1eaf3", fg="#153953", relief="flat",
-                  padx=3, pady=2).grid(row=i // 3, column=i % 3,
-                                        padx=4, pady=3, sticky="ew")
-        tools.columnconfigure(i % 3, weight=1)
-    cycle()
-    poll()
-    root.mainloop()
+def summary(snapshot, clock):
+    mode, terminal = snapshot.mode, snapshot.terminal
+    if mode == "review":
+        return "ต้องตรวจสอบ MT5", 2, terminal.issue or "ตรวจไม้เดิมและประวัติใน MT5 ก่อนเริ่มอีกครั้ง"
+    if mode not in ("running", "stopped", "starting", "confirming", "clock-paused"):
+        return "ตรวจสถานะไม่ได้", 2, "กดหยุดทำงาน แล้วตรวจรายการใน MT5"
+    if mode == "confirming":
+        return "รอยืนยันบัญชีจริง", 2, terminal.issue or "ยังไม่ส่งคำสั่ง ตรวจบัญชีก่อนยืนยันใช้เงินจริง"
+    if mode == "clock-paused":
+        return "บอทพักส่งคำสั่ง", 2, terminal.issue or (
+            clock[1] if clock and clock[0] == 2 else "รอบอทตรวจเวลาเครื่องอีกครั้ง")
+    title = {"running": "บอทกำลังทำงาน", "starting": "กำลังเริ่มทำงาน", "stopped": "บอทหยุดอยู่"}[mode]
+    if terminal.issue:
+        return title, 2, terminal.issue
+    if not clock:
+        return title, 0, "กำลังตรวจเวลาเครื่อง…"
+    if clock[0] != 1:
+        return title, 2, clock[1]
+    if mode == "stopped":
+        if snapshot.health == "record-only":
+            return title, 0, "กำลังรับสัญญาณเพื่อบันทึกเท่านั้น"
+        if not snapshot.configured:
+            return title, 2, "ให้ผู้ติดตั้งเชื่อมต่อ TradingView ก่อน"
+        if terminal.real:
+            return title, 2, "ต้องยืนยันใช้เงินจริงทุกครั้งที่เริ่ม"
+        return title, 0, "เมื่อเริ่ม บอทจะตรวจบัญชีและการเชื่อมต่อ"
+    if mode == "starting":
+        return title, 0, "กำลังตรวจสอบบัญชีใน MT5"
+    if terminal.real:
+        return title, 2, "กำลังใช้เงินจริง เปิดคอมพิวเตอร์และ MT5 ไว้"
+    return title, 1, "เปิดคอมพิวเตอร์และ MT5 ไว้ระหว่างทำงาน"
 
 
 if __name__ == "__main__":
+    from desktop_panel import main
     main()
