@@ -17,26 +17,26 @@ class StatusTest(TestCase):
         with patch("first_run_ui.terminal_windows", return_value={target.terminal: 99}), \
                 patch("win32gui.GetWindowText") as title:
             title.return_value = "1234 - CastleMarket-Server: Demo Account - Hedge - Castle Market Ltd - [GOLD,M3]"
-            color, label = status.mt5_status(target, target.identity)
-            self.assertEqual(color, 1)
-            self.assertNotIn("1234", label)
-            self.assertIn("••••34", label)
+            view = status.mt5_status(target, target.identity)
+            self.assertFalse(view.issue)
+            self.assertNotIn("1234", view.account)
+            self.assertIn("••••34", view.account)
             original = title.return_value
             for before, after in [("1234", "9934"), ("Demo", "Real"), ("CastleMarket-Server", "Other")]:
                 title.return_value = original.replace(before, after)
-                color, label = status.mt5_status(target, target.identity)
-                self.assertEqual(color, 2)
-                self.assertNotIn("9934", label)
+                view = status.mt5_status(target, target.identity)
+                self.assertTrue(view.issue)
+                self.assertNotIn("9934", view.account)
             title.return_value = original.replace("Demo", "Real")
-            self.assertIn("ยืนยันใช้เงินจริง", status.mt5_status(target)[1])
-            self.assertIn("บัญชีเปลี่ยน", status.mt5_status(target, target.identity)[1])
+            self.assertTrue(status.mt5_status(target).real)
+            self.assertIn("บัญชีเปลี่ยน", status.mt5_status(target, target.identity).issue)
             title.return_value = "MetaTrader 5"
-            self.assertEqual(status.mt5_status(target)[0], 0)
+            self.assertTrue(status.mt5_status(target).issue)
 
     def test_mt5_closed_does_not_launch_terminal(self):
         from demo_target import DemoTarget
         with patch("first_run_ui.terminal_windows", return_value={}), patch("MetaTrader5.initialize") as init:
-            self.assertEqual(status.mt5_status(DemoTarget(1234, Path("terminal64.exe")))[0], 0)
+            self.assertIn("เปิด MT5", status.mt5_status(DemoTarget(1234, Path("terminal64.exe"))).issue)
             init.assert_not_called()
 
     def setUp(self):
@@ -46,7 +46,9 @@ class StatusTest(TestCase):
         self.enterContext(patch.object(status, "build_opener")).return_value.open.side_effect = OSError()
 
     def test_blank_install_read_only(self):
-        data = status.inspect_state(self.state)
+        snapshot = status.inspect_state(self.state)
+        data = snapshot.rows
+        self.assertIn("ผูกเดโม", status.summary(snapshot, None)[2])
         self.assertEqual(data["บอท"][1], "หยุดอยู่")
         self.assertEqual(data["บัญชีที่ตั้งไว้"][0], 0)
         self.assertFalse(self.state.exists())
@@ -72,7 +74,7 @@ class StatusTest(TestCase):
     def test_malformed_session_never_shows_stopped(self):
         self.state.mkdir()
         (self.state / "desktop-session.txt").write_text("bad")
-        self.assertEqual(status.inspect_state(self.state)["บอท"][0], 2)
+        self.assertEqual(status.inspect_state(self.state).rows["บอท"][0], 2)
 
     def test_pending_history_is_account_scoped(self):
         from contextlib import closing
@@ -96,6 +98,40 @@ class StatusTest(TestCase):
         self.state.mkdir()
         db = Journal(self.state / "alerts.sqlite3")
         db.accept(Probe("tv-test-2026-12-14T13:31:59Z", time.time()), "capture")
-        data = status.inspect_state(self.state)
+        data = status.inspect_state(self.state).rows
         self.assertIn("tv-test-", data["TEST ล่าสุด"][1])
         self.assertEqual(data["ตัวรับในเครื่อง"][1], "ปิดอยู่")
+
+
+class CompactStatusTest(TestCase):
+    def panel(self, mode, *, real=False, issue="", clock=(1, "ผ่าน")):
+        terminal = status.TerminalStatus(issue, status.account_label(1234, "real" if real else "demo"), real)
+        return status.summary(status.Snapshot(mode, terminal, {}), clock)
+
+    def test_demo_instructions_follow_bot_state(self):
+        self.assertIn("Start Bot", self.panel("stopped")[2])
+        title, color, hint = self.panel("running")
+        self.assertIn("กำลังทำงาน", title)
+        self.assertEqual(color, 1)
+        self.assertIn("Stop Bot", hint)
+
+    def test_real_requires_confirmation_and_warns_while_running(self):
+        self.assertIn("ยืนยันใช้เงินจริง", self.panel("stopped", real=True)[2])
+        self.assertIn("ยังไม่ส่งคำสั่ง", self.panel("confirming", real=True)[2])
+        self.assertIn("กำลังใช้เงินจริง", self.panel("running", real=True)[2])
+        self.assertEqual(self.panel("running", real=True)[1], 2)
+
+    def test_clock_warning_visible_without_opening_details(self):
+        self.assertNotIn("Start Bot", self.panel("stopped", clock=None)[2])
+        for mode in ("stopped", "running", "clock-paused"):
+            self.assertEqual(self.panel(mode, clock=(2, "Sync now"))[1:], (2, "Sync now"))
+        self.assertIn("พัก", self.panel("clock-paused")[0])
+
+    def test_account_change_is_visible_even_if_clock_pending(self):
+        self.assertEqual(self.panel("running", issue="บัญชีเปลี่ยน", clock=None)[1:], (2, "บัญชีเปลี่ยน"))
+
+    def test_uncertain_states_never_suggest_start(self):
+        for mode in ("unknown", "review", "starting", "unexpected"):
+            _, color, hint = self.panel(mode)
+            self.assertNotEqual(color, 1)
+            self.assertNotIn("Start Bot", hint)
