@@ -5,22 +5,23 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 
-GOLD_SYMBOLS = {"CastleMarket-Server": "GOLD", "InterStellarFinancial-Demo": "XAUUSD"}
+
+SERVER = "CastleMarket-Server"
+SYMBOL = "GOLD"
 
 
 @dataclass(frozen=True)
 class DemoTarget:
     login: int
     terminal: Path
-    server: str = "CastleMarket-Server"
+    server: str = SERVER
     account_type: str = "demo"
     broker_symbol: str | None = None
 
     @property
     def symbol(self):
-        return self.broker_symbol or GOLD_SYMBOLS[self.server]
+        return self.broker_symbol or SYMBOL
 
     @property
     def identity(self):
@@ -36,8 +37,8 @@ def read_target(path):
             raise ValueError
         login = obj["login"]
         terminal = Path(obj["terminal"])
-        server = obj.get("server", "CastleMarket-Server")
-        if server not in GOLD_SYMBOLS:
+        server = obj.get("server", SERVER)
+        if server != SERVER:
             raise ValueError
         if type(login) is not int or login <= 0 or not terminal.is_absolute():
             raise ValueError
@@ -62,8 +63,8 @@ def read_trade_target(path):
         raise ValueError("invalid trade-target.json fields")
     terminal = Path(obj["terminal"])
     if (type(obj["login"]) is not int or obj["login"] <= 0 or obj["account_type"] not in ("real", "demo")
-            or not isinstance(obj["server"], str) or not re.fullmatch(r"[\w .-]{1,128}", obj["server"])
-            or obj["symbol"] not in ("XAUUSD","GOLD")
+            or obj["server"] != SERVER
+            or obj["symbol"] != SYMBOL
             or not terminal.is_absolute() or terminal.name.lower() != "terminal64.exe" or not terminal.is_file()):
         raise ValueError("invalid account, terminal or gold symbol in trade-target.json")
     return DemoTarget(obj["login"], terminal, obj["server"], obj["account_type"], obj["symbol"])
@@ -72,10 +73,18 @@ def read_trade_target(path):
 _desktop_target = None
 
 
-def use_desktop_target():
+def use_desktop_target(*, for_session=False):
+    """Demo tools retain their saved pin. Only an interactive Start selects a new session."""
     global _desktop_target
     path = Path(os.environ["LOCALAPPDATA"]) / "MT5ScreenTrader" / "trade-target.json"
-    _desktop_target = read_trade_target(path) if path.exists() else _demo_target()
+    target = read_trade_target(path) if path.exists() else _demo_target()
+    if for_session:
+        from first_run import inspect_connected_account
+        from first_run_ui import terminal_windows
+        if target.terminal not in terminal_windows():
+            raise ValueError("เปิด MT5 ตัวที่ใช้ติดตั้ง ล็อกอินบัญชีที่ต้องการ แล้วเปิดกราฟ GOLD")
+        target = inspect_connected_account(target.terminal, demo_only=False)
+    _desktop_target = target
     return _desktop_target
 
 

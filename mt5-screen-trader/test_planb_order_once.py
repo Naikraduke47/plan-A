@@ -12,11 +12,25 @@ from unittest.mock import Mock
 
 import receiver
 from mt5_worker import process
-from planb_order_once import alert_text, claim, recover_rounds
+from planb_order_once import alert_text, claim, recover_rounds, fresh_levels
 from signals import Journal, Signal
 
 
 class OneOrderTest(unittest.TestCase):
+    def test_demo_alert_uses_price_grid_and_changed_lots(self):
+        tick = SimpleNamespace(bid=2500.12, ask=2500.55)
+        buy = fresh_levels("BUY", tick, Decimal("6.00"), 0.01)
+        self.assertEqual(buy, (Decimal("2494.12"), Decimal("2506.55")))
+        self.assertEqual(fresh_levels("SELL", tick, Decimal("6.00"), 0.01), buy[::-1])
+        with self.assertRaises(ValueError):
+            fresh_levels("BUY", tick, Decimal("6.005"), 0.01)
+        message = alert_text(self.key, "BUY", *buy, Decimal("0.02"))
+        stamp = datetime.fromtimestamp(self.opened, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        msg = message.replace("{{ticker}}", "XAUUSD").replace("{{close}}", "2500.2").replace("{{timenow}}", stamp)
+        self.assertEqual(self.post(msg), (200, "planb_test_recorded"))
+        result = claim(self.journal, self.key, "demo", self.opened, "BUY", *buy, Decimal("0.02"))
+        self.assertEqual((result.entry, result.lots), ("2500.2", "0.02"))
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)

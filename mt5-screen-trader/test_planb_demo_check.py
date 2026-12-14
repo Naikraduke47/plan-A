@@ -20,11 +20,11 @@ class PlanBPendingCheckTests(TestCase):
                      sl="3700", tp="3720", expires_thai="15:03:00")
         expiry = (now // 180 + 1) * 180
         event["expires_thai"] = datetime.fromtimestamp(expiry, check.THAI).strftime("%H:%M:%S")
-        broker = Mock(symbol="XAUUSD")
+        broker = Mock(symbol="GOLD")
         broker.quote.return_value = SimpleNamespace(time=now + 7200, bid=3701, ask=3702)
         info = SimpleNamespace(trade_mode=check.mt5.SYMBOL_TRADE_MODE_FULL, trade_tick_size=.01,
                                point=.01, trade_stops_level=10, volume_min=.01, volume_max=100, volume_step=.01)
-        with patch.object(check, "local_target", return_value=SimpleNamespace(server="InterStellarFinancial-Demo")), \
+        with patch.object(check, "local_target", return_value=SimpleNamespace(server="CastleMarket-Server", account_type="demo")), \
              patch.object(check.time, "time", return_value=now), \
              patch.object(check.mt5, "positions_get", return_value=()), \
              patch.object(check.mt5, "orders_get", return_value=()), \
@@ -33,6 +33,7 @@ class PlanBPendingCheckTests(TestCase):
              patch.object(check.mt5, "order_send") as submit:
             self.assertEqual(check.check_pending(broker, event, now)[0], "checked")
             request = verify.call_args.args[0]
+            self.assertEqual(request["symbol"], "GOLD")
             self.assertEqual((request["volume"], request["expiration"]), (.01, expiry + 7200))
             self.assertEqual(event["lots"], "0.28")
             submit.assert_not_called()

@@ -9,6 +9,7 @@ from contextlib import ExitStack, contextmanager
 from entry_price import DEFAULT_MAX_ADVERSE_POINTS, EntryPrice, points_limit
 from receiver import STATE
 from signals import Journal
+from session_confirmation import confirm_live
 from trading_clock import ClockError, TradingClock
 from windows_power import prevent_idle_sleep
 
@@ -183,13 +184,27 @@ def run_desktop(state, session):
                 return
             resources.enter_context(prevent_idle_sleep())
             details["idle_sleep_request"] = True
-            target = use_desktop_target()
+            target = use_desktop_target(for_session=True)
             clock = TradingClock()
-            clock.verify()
-            details.update(account="****" + str(target.login)[-4:], server=target.server,
-                           account_type=target.account_type)
+            digits = str(target.login)
+            details.update(account="****" + (digits[-2:] if len(digits) > 2 else ""), server=target.server,
+                           account_type=target.account_type, account_key=target.identity)
             broker = DemoTerminal()
             OrderForm()  # Verify the pinned executable, chart and account in the GUI.
+            if target.account_type == "real":
+                def waiting():
+                    broker.account()
+                    journal.desktop_update(session, started, "confirming", details)
+
+                waiting()
+                if stop.exists() or not confirm_live(target, stop, waiting):
+                    details["reason"] = "live confirmation canceled"
+                    return
+                broker.account()
+                OrderForm()
+            if stop.exists():
+                return
+            clock.verify()
             for signal in journal.uncertain():
                 checked = journal.bound_signal(signal, target)
                 if checked is None:
@@ -209,9 +224,12 @@ def run_desktop(state, session):
                 if stop.exists():
                     return True
                 clock.check()
+                broker.account()
                 return False
 
             while not stop.exists():
+                # Revalidate even while paused. A different account requires a new Start.
+                broker.account()
                 try:
                     if paused:
                         clock.verify()
@@ -232,9 +250,6 @@ def run_desktop(state, session):
                         time.sleep(0.5)
                     continue
                 if time.monotonic() >= renew_at:
-                    terminal = mt5.terminal_info()
-                    if not terminal or not terminal.connected:
-                        broker.connect()
                     broker.account()
                     details["clock_offset_s"] = clock.offset
                     journal.desktop_update(session, started, "running", details, mode)

@@ -85,7 +85,7 @@ class DesktopTests(unittest.TestCase):
     def test_real_profile_retains_account_binding_when_legacy_lot_cap_is_removed(self):
         self.target.terminal.touch()
         profile = self.state / "trade-target.json"
-        data = dict(login=42, server="Example-Real", symbol="GOLD", terminal=str(self.target.terminal),
+        data = dict(login=42, server="CastleMarket-Server", symbol="GOLD", terminal=str(self.target.terminal),
                     account_type="real", max_lot="0.05")
         profile.write_text(json.dumps(data))
         old = read_trade_target(profile)
@@ -247,7 +247,7 @@ class DesktopTests(unittest.TestCase):
 
     def test_real_pin_rejects_other_account_type_and_wrong_login(self):
         import mt5_screen
-        target = replace(self.target, account_type="real", broker_symbol="XAUUSD", server="Test-Real")
+        target = replace(self.target, account_type="real", broker_symbol="GOLD")
         broker = object.__new__(mt5_screen.DemoTerminal)
         m = mt5_screen.mt5
         account = SimpleNamespace(login=target.login, server=target.server, trade_allowed=True,

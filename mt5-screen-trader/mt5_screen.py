@@ -10,9 +10,8 @@ import win32con
 import win32gui
 import win32process
 from pywinauto import Desktop
-from demo_target import local_target
+from demo_target import SERVER, SYMBOL, local_target
 
-SERVER, SYMBOL = "CastleMarket-Server", "GOLD"
 FIELD_IDS = {"symbol": 10325, "lots": 10333, "sl": 10334, "tp": 10336}
 
 
@@ -74,6 +73,8 @@ class DemoTerminal:
         account, terminal = mt5.account_info(), mt5.terminal_info()
         ensure(account and terminal and terminal.connected, "MT5 disconnected")
         target = local_target()
+        ensure(target.server == SERVER and target.symbol == SYMBOL and account.server == SERVER,
+               "Only CastleMarket-Server / GOLD is supported")
         trade_mode = mt5.ACCOUNT_TRADE_MODE_REAL if target.account_type == "real" else mt5.ACCOUNT_TRADE_MODE_DEMO
         ensure((account.login, account.server, account.trade_mode, account.margin_mode) ==
                (target.login, target.server, trade_mode, mt5.ACCOUNT_MARGIN_MODE_RETAIL_HEDGING),

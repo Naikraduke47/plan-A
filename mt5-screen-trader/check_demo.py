@@ -21,14 +21,15 @@ def send(app, path, body):
     return json.loads(b"".join(app(env, lambda status, headers: None)))["result"]
 
 
-def check():
-    broker = DemoTerminal()
+def check(broker=None, sides=("BUY", "SELL")):
+    broker = broker or DemoTerminal()
+    results = {}
     with TemporaryDirectory() as name:
         state = Path(name)
         journal = Journal(state / "alerts.sqlite3")
         app = application(state)
         path = route(state)
-        for side in ("BUY", "SELL"):
+        for side in sides:
             stamp = datetime.now(timezone.utc).isoformat()
             tick = broker.quote(6)
             info = mt5.symbol_info(broker.symbol)
@@ -47,13 +48,13 @@ def check():
             print(row["status"], row["note"], flush=True)
             if row["status"] != "previewed":
                 raise RuntimeError("form check did not pass")
+            results[side] = f"lots={signal.lots} sl={signal.sl} tp={signal.tp}"
             if mt5.positions_get(symbol=broker.symbol) != () or mt5.orders_get(symbol=broker.symbol) != ():
                 raise RuntimeError("account changed during preview")
             time.sleep(0.3)
+    return results
 
 
 if __name__ == "__main__":
-    try:
-        check()
-    finally:
-        mt5.shutdown()
+    from preview_orders import main
+    main()

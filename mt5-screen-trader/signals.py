@@ -156,7 +156,7 @@ class Journal:
                         and not db.execute("SELECT 1 FROM signals LIMIT 1").fetchone()
                         and not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='desktop_pending'").fetchone()):
                     data["state"] = "stopped"
-        if data["state"] in ("starting","running","clock-paused") and not -2 <= time.time() - row["heartbeat"] < 30:
+        if data["state"] in ("starting","confirming","running","clock-paused") and not -2 <= time.time() - row["heartbeat"] < 30:
             data.update(state="review", reason="Worker heartbeat expired")
         return data
 

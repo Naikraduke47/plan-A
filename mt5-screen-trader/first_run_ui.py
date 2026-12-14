@@ -100,7 +100,7 @@ def run_setup():
             terminal = browse_terminal(terminal.parent)
             continue
         answer = message(
-            f"เลือกและล็อกอินบัญชีเดโมใน MT5 ที่เปิดไว้\n{terminal}\n\n"
+            f"ใช้ MT5 ปกติหรือ MT5 ของ Castle Market ได้ทั้งสองแบบ\nเลือกเดโม Hedging บน CastleMarket-Server แล้วเปิดกราฟ GOLD\nถ้ายังไม่มีบัญชี ให้สร้างเดโมกับ Castle Market ก่อน แล้วกลับมาที่นี่\n{terminal}\n\n"
             "เมื่อล็อกอินแล้ว กลับมากด Yes เพื่อตรวจบัญชี\n"
             "กด No เพื่อเลือก MT5 จากโฟลเดอร์อื่น หรือ Cancel เพื่อออก",
             wc.MB_YESNOCANCEL | wc.MB_ICONINFORMATION,
@@ -113,7 +113,8 @@ def run_setup():
         try:
             target = inspect_demo_account(terminal)
             masked = str(target.login)[-4:]
-            answer = message(f"ผูกบัญชีเดโม ****{masked} บน {target.server} กับปุ่ม Start Bot หรือไม่?\n\n"
+            answer = message(f"ใช้เดโม ****{masked} บน {target.server} สำหรับการซ้อมหรือไม่?\n"
+                             "Start Bot จะตรวจบัญชีที่เปิดอยู่ใน MT5 ตัวนี้ทุกครั้ง บัญชีจริงต้องยืนยันก่อนเริ่ม\n\n"
                              "กด Yes เพื่อบันทึก หรือ No เพื่อกลับไปเลือกบัญชีใน MT5",
                              wc.MB_YESNOCANCEL | wc.MB_ICONQUESTION | wc.MB_DEFBUTTON2)
             if answer == wc.IDNO:

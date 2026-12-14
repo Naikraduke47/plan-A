@@ -10,7 +10,7 @@ import first_run_ui as ui
 class FirstRunDialogs(unittest.TestCase):
     def setUp(self):
         self.terminal = Path("C:/MT5/terminal64.exe")
-        self.target = SimpleNamespace(login=12345678, server="InterStellarFinancial-Demo")
+        self.target = SimpleNamespace(login=12345678, server="CastleMarket-Server")
         self.enterContext(patch.object(ui, "choose_terminal", return_value=self.terminal))
         self.open = self.enterContext(patch.object(ui, "open_terminal"))
         self.message = self.enterContext(patch.object(ui, "message"))

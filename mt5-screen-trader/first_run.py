@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from demo_target import DemoTarget, GOLD_SYMBOLS, read_target, read_trade_target
+from demo_target import DemoTarget, SERVER, read_target, read_trade_target
 
 
 def runtime_directory():
@@ -28,7 +28,7 @@ def needs_setup(runtime):
     return False
 
 
-def inspect_demo_account(terminal):
+def inspect_connected_account(terminal, *, demo_only=True):
     import MetaTrader5 as mt5
 
     if not terminal.is_absolute() or terminal.name.lower() != "terminal64.exe" or not terminal.is_file():
@@ -41,16 +41,23 @@ def inspect_demo_account(terminal):
             raise ValueError("ยังเชื่อมกับ MT5 ที่เลือกไม่ได้ กรุณาตรวจการล็อกอินและการเชื่อมต่อ")
         account = mt5.account_info()
         if not account or type(account.login) is not int or account.login <= 0:
-            raise ValueError("กรุณาล็อกอินบัญชีเดโมใน MT5 แล้วลองอีกครั้ง")
-        if account.trade_mode != mt5.ACCOUNT_TRADE_MODE_DEMO:
+            raise ValueError("กรุณาล็อกอินบัญชีใน MT5 แล้วลองอีกครั้ง")
+        if demo_only and account.trade_mode != mt5.ACCOUNT_TRADE_MODE_DEMO:
             raise ValueError("กรุณาเลือกบัญชีเดโมใน MT5 สำหรับการผูกบัญชีครั้งแรก")
-        if account.server not in GOLD_SYMBOLS:
-            raise ValueError("เลือกบัญชีบน CastleMarket-Server หรือ InterStellarFinancial-Demo")
+        kinds = {mt5.ACCOUNT_TRADE_MODE_DEMO: "demo", mt5.ACCOUNT_TRADE_MODE_REAL: "real"}
+        if account.trade_mode not in kinds:
+            raise ValueError("รองรับเฉพาะบัญชีเดโมและบัญชีจริงของ Castle Market")
+        if account.server != SERVER:
+            raise ValueError("รองรับเฉพาะ Castle Market กรุณาเลือก CastleMarket-Server แล้วเปิดกราฟ GOLD")
         if account.margin_mode != mt5.ACCOUNT_MARGIN_MODE_RETAIL_HEDGING or not account.trade_allowed:
-            raise ValueError("เลือกบัญชีเดโมแบบ Hedging ที่มีสิทธิ์เทรด")
-        return DemoTarget(account.login, terminal, account.server)
+            raise ValueError("เลือกบัญชีแบบ Hedging ที่มีสิทธิ์เทรด")
+        return DemoTarget(account.login, terminal, account.server, kinds[account.trade_mode])
     finally:
         mt5.shutdown()
+
+
+def inspect_demo_account(terminal):
+    return inspect_connected_account(terminal, demo_only=True)
 
 
 def save_confirmed_demo(target):
@@ -67,13 +74,33 @@ def save_confirmed_demo(target):
         os.replace(staged, runtime / "demo-target.json")
 
 
+def bind_open_demo():
+    """Bind only a single open demo during initial agent installation."""
+    from first_run_ui import terminal_windows
+    terminals = terminal_windows()
+    if len(terminals) != 1:
+        raise ValueError("Open only the intended Castle Market demo terminal")
+    candidate = inspect_demo_account(next(iter(terminals)))
+    runtime = runtime_directory()
+    if needs_setup(runtime):
+        save_confirmed_demo(candidate)
+        return "bound"
+    path = runtime / "trade-target.json"
+    previous = read_trade_target(path) if path.exists() else read_target(runtime / "demo-target.json")
+    if candidate.identity != previous.identity:
+        raise ValueError("Existing demo setup differs. Do not overwrite it.")
+    return "verified"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("status", "setup"))
+    parser.add_argument("action", choices=("status", "setup", "bind-open-demo"))
     args = parser.parse_args()
     try:
         unbound = needs_setup(runtime_directory())
-        if args.action == "status":
+        if args.action == "bind-open-demo":
+            print(bind_open_demo())
+        elif args.action == "status":
             print("unconfigured" if unbound else "configured")
         elif unbound:
             from first_run_ui import run_setup

@@ -1,0 +1,112 @@
+"""Guide a Computer Use agent through four actual demo orders via TradingView, one at a time."""
+import argparse
+from contextlib import closing
+from decimal import Decimal
+import json
+import re
+import sqlite3
+import time
+from types import SimpleNamespace
+
+from demo_target import SERVER, SYMBOL, use_desktop_target
+from demo_pending_once import run as pending_round, stopped_session
+from entry_price import DEFAULT_MAX_ADVERSE_POINTS
+from mt5_screen import DemoTerminal, dec, ensure, mt5
+from mt5_worker import worker_lock
+from planb_order_once import run_round
+from receiver import STATE
+from windows_power import prevent_idle_sleep
+
+
+def check_probe(state, test_id):
+    path = state / "alerts.sqlite3"
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        row = db.execute("SELECT payload,status,mode,updated FROM signals WHERE id=?", (test_id,)).fetchone()
+    ensure(row and row[1:3] == ("recorded", "capture") and json.loads(row[0]).get("event") == "TEST"
+           and -5 <= time.time() - row[3] <= 1800, "match a fresh TradingView TEST from this installation first")
+
+
+def verify_exit(broker, signal, evidence, interrupted):
+    match = re.match(r"order=(\d+) deal=(\d+) position=(\d+) ", evidence)
+    ensure(match, "missing position ID, review History")
+    order, deal, position = map(int, match.groups())
+    deadline = time.monotonic() + 240
+    announced = False
+    while time.monotonic() < deadline and not interrupted():
+        ensure(broker.account().trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO, "demo only")
+        active = mt5.positions_get()
+        ensure(active is not None and mt5.orders_get() == (), "review demo Trade tab")
+        if active:
+            ensure(len(active) == 1 and active[0].identifier == position and active[0].symbol == SYMBOL
+                   and dec(active[0].volume) == dec(signal.lots) and active[0].comment == signal.tag
+                   and active[0].type == (mt5.POSITION_TYPE_BUY if signal.side == "BUY" else mt5.POSITION_TYPE_SELL),
+                   "position changed, do not close a different ticket")
+            if not announced:
+                print("AGENT: confirm Castle demo in MT5 and close only", signal.side, signal.lots,
+                      "ticket", active[0].ticket, "via Close by Market. Waiting for History.", flush=True)
+                announced = True
+        else:
+            deals = mt5.history_deals_get(position=position)
+            if deals:
+                entries = [d for d in deals if d.entry == mt5.DEAL_ENTRY_IN]
+                exits = [d for d in deals if d.entry in (mt5.DEAL_ENTRY_OUT, mt5.DEAL_ENTRY_OUT_BY)]
+                if exits:
+                    ensure(any(d.ticket == deal for d in entries) and
+                           all(d.order == order and d.comment == signal.tag for d in entries)
+                           and sum(dec(d.volume) for d in entries) == dec(signal.lots)
+                           == sum(dec(d.volume) for d in exits), "deal or exit volume mismatch")
+                    broker.account()
+                    print("CLOSED", position, "exit deal", exits[-1].ticket, "price", exits[-1].price, flush=True)
+                    return
+        time.sleep(.4)
+    raise ValueError("cannot confirm closure, check only the test ticket before continuing")
+
+
+def run(test_id):
+    target = use_desktop_target()
+    ensure((target.server, target.symbol, target.account_type) == (SERVER, SYMBOL, "demo"), "Castle demo only")
+    check_probe(STATE, test_id)
+    stop = STATE / "mt5-worker.stop"
+    ensure(stop.is_file() and stopped_session(STATE), "stop bot first")
+    stamp = stop.stat().st_mtime_ns
+
+    def check_round():
+        ensure(stop.is_file() and stop.stat().st_mtime_ns == stamp and stopped_session(STATE)
+               and target == use_desktop_target(), "stop or account change detected")
+
+    with prevent_idle_sleep():
+        for i, (side, lots) in enumerate((("BUY", "0.02"), ("SELL", "0.01")), 1):
+            check_round()
+            print(f"[{i}/4] {side} market. Create one TradingView Price Alert with the following message.", flush=True)
+            args = SimpleNamespace(mode="demo", side=side, lots=Decimal(lots), gap=Decimal("6.00"),
+                                   seconds=420, max_adverse_points=DEFAULT_MAX_ADVERSE_POINTS)
+            ensure(run_round(args, verify_exit=verify_exit) == 0, "market round not verified")
+        for i, side in enumerate(("BUY", "SELL"), 3):
+            print(f"[{i}/4] {side} STOP. Wait for the M3 start time before creating PREP.", flush=True)
+            with worker_lock(STATE):
+                check_round()
+                try:
+                    pending_round(side)
+                finally:
+                    mt5.shutdown()
+        with worker_lock(STATE):
+            check_round()
+            try:
+                broker = DemoTerminal()
+                ensure(broker.account().trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO and
+                       mt5.positions_get() == mt5.orders_get() == (), "review demo account")
+            finally:
+                mt5.shutdown()
+        print("PASS 4/4: both market trades closed, both stops canceled, positions=0 orders=0", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--test-id", required=True, help="Exact recorded TEST from the TradingView alert log")
+    parser.add_argument("--demo-orders", action="store_true", required=True,
+                        help="Place test orders only in the owner's designated demo account")
+    args = parser.parse_args()
+    try:
+        run(args.test_id)
+    except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+        parser.exit(1, f"STOP: {exc}. Review Trade and History. Do not replay unconfirmed orders.\n")

@@ -1,12 +1,28 @@
 """Read PlanB alert() messages as observations. They carry no unique order ID."""
 from contextlib import closing
 from dataclasses import replace
-from datetime import time as clock_time
+from datetime import datetime, time as clock_time, timedelta, timezone
 import json
 import re
 import time
 
 from signals import Signal, number
+
+
+THAI = timezone(timedelta(hours=7))
+BAR_SECONDS = 180
+
+
+def expiry_utc(clock, received, now, bar_seconds=BAR_SECONDS):
+    """Reconstruct the next chart close, including rollover at Thai midnight."""
+    if type(bar_seconds) is not int or not 60 <= bar_seconds <= 3600 or bar_seconds % 60:
+        raise ValueError("invalid chart interval")
+    expected = (int(received) // bar_seconds + 1) * bar_seconds
+    if datetime.fromtimestamp(expected, THAI).strftime("%H:%M:%S") != clock:
+        raise ValueError("expiry does not match the next chart close")
+    if not -5 <= now - received <= 60 or now >= expected:
+        raise ValueError("late PREP")
+    return expected
 
 
 PRICE = r"[0-9]{1,12}(?:\.[0-9]{1,8})?"
