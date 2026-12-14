@@ -160,6 +160,10 @@ class PendingFeed:
         # messages for the same bar cannot submit a second pending order.
         bar = int(received) // BAR_SECONDS * BAR_SECONDS
         if bar < self.started:
+            # Record the skipped receipt separately. Never reserve an order tag.
+            db.execute("""INSERT OR IGNORE INTO desktop_pending
+                          VALUES(?,?,?,'skipped','{}','bar before start')""",
+                       (f"skip-{row['id']}", self.account_key, row["id"]))
             return
         key = f"pending@{self.account_key}/{bar}"
         signal = Signal(key, "GOLD", event["side"], received, "", event["sl"], event["tp"], event["entry"])

@@ -99,6 +99,20 @@ class Journal:
                  heartbeat REAL NOT NULL, state TEXT NOT NULL, details TEXT NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS desktop_submissions
                 (signal_id TEXT PRIMARY KEY, account_key TEXT NOT NULL, lots TEXT NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS desktop_events (
+                id INTEGER PRIMARY KEY, session TEXT NOT NULL, account_key TEXT NOT NULL,
+                received REAL NOT NULL, signal_id TEXT, receipt INTEGER)""")
+            db.execute("CREATE INDEX IF NOT EXISTS account_events ON desktop_events(account_key,id)")
+
+    @staticmethod
+    def record_event(db, *, signal_id=None, receipt=None):
+        # Bind observations (including skipped alerts) to the session at receipt, never to
+        # the account visible later. Keep this separate from authorization to submit.
+        db.execute("""INSERT INTO desktop_events(session,account_key,received,signal_id,receipt)
+                    SELECT session,json_extract(details,'$.account_key'),?,?,? FROM desktop_session
+                    WHERE state IN ('running','clock-paused') AND heartbeat BETWEEN ? AND ?
+                    AND length(json_extract(details,'$.account_key'))=64""",
+                   (time.time(), signal_id, receipt, time.time()-30, time.time()+2))
 
     def submit_desktop(self, signal, target, note):
         with closing(self.connect()) as db:
@@ -201,9 +215,12 @@ class Journal:
             except SignalTimeError as exc:
                 db.execute("INSERT INTO signals VALUES(?,?,'capture','rejected',?,?)",
                            (signal.signal_id, body, str(exc), time.time()))
+                if mode in ("worker", "desktop"):
+                    self.record_event(db, signal_id=signal.signal_id)
                 db.commit()
                 raise
             if mode in ("worker","desktop"):
+                self.record_event(db, signal_id=signal.signal_id)
                 session = db.execute("SELECT started,state FROM desktop_session WHERE id=1").fetchone()
                 if mode == "desktop" and (not session or session["state"] != "running"):
                     mode = "capture"

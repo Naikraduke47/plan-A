@@ -84,6 +84,14 @@ class StartSession(unittest.TestCase):
         self.feed.assert_not_called()
         self.assertEqual(self.mode(), "capture")
 
+    def test_different_account_since_panel_click_cannot_arm(self):
+        with patch.dict("os.environ", NONG_ZUUS_EXPECTED_ACCOUNT=self.saved.identity):
+            with self.assertRaisesRegex(ValueError, "wrong account"):
+                run_desktop(self.state, self.session)
+        self.dialog.assert_not_called()
+        self.feed.assert_not_called()
+        self.assertEqual(self.mode(), "capture")
+
     def test_changed_demo_before_poll_disarms_without_live_prompt(self):
         self.account.trade_mode = mt5.ACCOUNT_TRADE_MODE_DEMO
         def switch(stopped):

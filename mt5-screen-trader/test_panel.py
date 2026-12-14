@@ -1,0 +1,238 @@
+"""Offline desktop acceptance checks. No real terminal, desktop shortcuts or trade requests."""
+from contextlib import closing
+from dataclasses import replace
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+import panel_state
+from types import SimpleNamespace as Obj
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+import MetaTrader5 as mt5
+import activity
+from bot_status import TerminalStatus, Snapshot
+from panel_state import control, counts, connection, help_text, last_order, latest_signal, run_control
+import planb
+from signals import Journal, Signal
+
+
+class PanelTest(TestCase):
+    def setUp(self):
+        self.account = "d" * 64
+        self.clock = (1, "ผ่าน")
+        self.s = Snapshot("stopped", TerminalStatus("", "เดโม ••••1234", False, self.account),
+                          {}, configured=True, stop_token="none", session="b"*32)
+
+    def test_fails_closed_and_allows_stop_during_start(self):
+        self.assertEqual(control(self.s, self.clock)[0], "Start")
+        self.assertFalse(control(self.s, None)[0])
+        self.assertFalse(control(self.s, (2,"ผิด"))[0])
+        self.assertFalse(control(replace(self.s, configured=False), self.clock)[0])
+        self.assertFalse(control(replace(self.s, terminal=TerminalStatus("ปิดอยู่")), self.clock)[0])
+        self.assertEqual(control(self.s, self.clock, starting=True)[0], "Stop")
+        self.assertEqual(control(replace(self.s, mode="running"), self.clock, starting=True),
+                         ("Stop", "หยุดทำงาน"))
+        for mode in ("running", "starting", "confirming", "unknown", "clock-paused", "review"):
+            s = replace(self.s, mode=mode)
+            self.assertEqual(control(s, None)[0], "Stop")
+            self.assertFalse(control(s, None, stopping=True)[0])
+        self.assertEqual(control(replace(self.s, health="record-only"), self.clock)[0], "Stop")
+
+    def test_control_preserves_account_and_stop_marker(self):
+        with patch("panel_state.subprocess.run", return_value=Obj(returncode=0)) as run:
+            run_control("Start", self.s)
+            self.assertEqual(run.call_args.kwargs["env"]["NONG_ZUUS_EXPECTED_ACCOUNT"], self.account)
+            self.assertEqual(run.call_args.kwargs["env"]["NONG_ZUUS_EXPECTED_STOP"], "none")
+            self.assertEqual(run.call_args.kwargs["env"]["PSMODULEPATH"],
+                             str(run.call_args.args[0][0].parent / "Modules"))
+            self.assertEqual(run.call_args.kwargs["stdout"], subprocess.DEVNULL)
+            self.assertEqual(run.call_args.kwargs["stderr"], subprocess.DEVNULL)
+            self.assertEqual(run.call_args.args[0][-3:], ["-Action", "Start", "-Quiet"])
+            run_control("Stop", self.s)
+            self.assertEqual(run.call_args.args[0][-3:], ["-Action", "Stop", "-Quiet"])
+            with self.assertRaises(ValueError):
+                run_control("Install", self.s)
+
+    def test_status_and_help_have_no_secrets_or_false_ready(self):
+        s = replace(self.s, mode="running", health="demo", details={"reason":"secret"})
+        ready = "พร้อมรับสัญญาณ"
+        self.assertEqual(connection(s, "ready"), ready)
+        self.assertNotEqual(connection(replace(s, health="live"), "ready"), ready)
+        self.assertNotEqual(connection(s, "unavailable"), ready)
+        text = help_text(s, self.clock, "ready")
+        for value in ("1234", self.account, "secret"):
+            self.assertNotIn(value, text)
+
+    def test_counts_unknown_and_stale_never_zero(self):
+        s = replace(self.s, mode="running", details=dict(orders=None, positions=0, book_time=time.time()))
+        self.assertFalse(counts(s))
+        s.details["orders"] = 2
+        self.assertIn("รอราคา 2", counts(s))
+        s.details["book_time"] -= 20
+        self.assertFalse(counts(s))
+        self.assertIn("ณ ", counts(replace(s, mode="stopped")))
+
+    def test_cancel_hint_needs_a_fresh_book_after_the_message(self):
+        now = time.time()
+        event = activity.Event(2, self.s.session, now - 1, "SELL", activity.OBSERVATIONS["CANCEL"])
+        s = replace(self.s, mode="running", events=[event],
+                    details=dict(orders=0, positions=1, book_time=now))
+        self.assertIn("ไม่มีไม้รอราคา", latest_signal(s))
+        self.assertNotIn("ยกเลิกแล้ว", latest_signal(s))
+        for stamp, orders in ((now - 2, 0), (now, 1), (now, None)):
+            s.details.update(book_time=stamp, orders=orders)
+            self.assertIn("ใน MT5 เอง", latest_signal(s))
+
+    def test_manual_version_check_only_accepts_version_numbers(self):
+        with patch("panel_state.urlopen") as request:
+            response = request.return_value.__enter__.return_value
+            response.geturl.return_value = "https://raw.githubusercontent.com/Naikraduke47/plan-A/main/mt5-screen-trader/VERSION"
+            response.read.return_value = b"999.0.0"
+            self.assertIn("999.0.0", panel_state.check_version())
+            response.read.return_value = b"not a release"
+            self.assertIn("ตรวจรุ่นไม่ได้", panel_state.check_version())
+
+    def test_matching_order_summarized_only_once(self):
+        event = activity.Event(7, self.s.session, time.time(), "BUY", "placed", 55)
+        s = replace(self.s, mode="running", events=(event,), order=event,
+                    details=dict(positions=0,orders=1,book_time=time.time(),latest=[7,"waiting"]))
+        self.assertEqual(latest_signal(s), "")
+        self.assertIn("กำลังรอราคา", last_order(s))
+
+    def test_lost_mt5_does_not_keep_stale_counts(self):
+        broker = Mock()
+        broker.account.side_effect = ValueError("disconnected")
+        details = dict(positions=2, orders=0, book_time=time.time())
+        activity.update_book(Mock(), broker, None, details)
+        self.assertIsNone(details["book_time"])
+        self.assertIsNone(details["positions"])
+        self.assertIsNone(details["orders"])
+
+    def test_switch_during_review_does_not_start_new_account(self):
+        from desktop_panel import Panel
+        p = object.__new__(Panel)
+        p.s = replace(self.s, mode="review", stop_set=True)
+        p.action = "Review"
+        p.pressed = ("Review", self.account)
+        p.block_until = p.generation = 0
+        p.last_read = time.monotonic()
+        p.tasks = {}
+        p.root, p.pool, p.render = Mock(), Mock(), Mock()
+
+        def switch(*args, **kwargs):
+            p.s = replace(p.s, terminal=replace(p.s.terminal, identity="c"*64))
+            return True
+
+        with patch("desktop_panel.messagebox.askokcancel", side_effect=switch):
+            p.click()
+        p.pool.submit.assert_not_called()
+        self.assertIn("เปลี่ยน", p.notice)
+
+    def test_no_order_on_shortcut_launch_or_refresh(self):
+        with patch("desktop_panel.run_control") as run, patch("desktop_panel.time.monotonic", return_value=1):
+            from desktop_panel import Panel
+            panel = object.__new__(Panel)
+            panel.s, panel.clock, panel.tasks, panel.tunnel = self.s, self.clock, {}, None
+            panel.stopping = panel.awaiting = False
+            panel.block_until, panel.notice = 0, ""
+            panel.title = panel.account = panel.hint = panel.sync = panel.button = Mock()
+            panel.show_rows = Mock()
+            panel.render()
+            self.assertEqual(panel.action, "Start")
+            panel.pressed = ("Stop", self.account)
+            panel.click()
+            run.assert_not_called()
+
+    def test_signals_orders_and_account_history_are_separate(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "db"
+        journal = Journal(path)
+        planb.initialize(journal)
+        journal.desktop_update(self.s.session, time.time()-1, "running", {"account_key": self.account}, "demo")
+        trade = Signal("demo-1", "GOLD", "SELL", time.time(), "0.02", "3002", "2998")
+        journal.accept(trade, "desktop")
+        journal.mark(trade.signal_id,"queued","filled","order=10 deal=11 position=12")
+        journal.accept(replace(trade, signal_id="demo-2"), "desktop")
+        journal.mark("demo-2","queued","skipped","entry price moved beyond limit: private")
+        self.assertFalse(activity.read_events(path, "x"*64))
+        events = activity.read_events(path, self.account)
+        self.assertEqual(len(events), 2)
+        event, = activity.read_events(path, self.account, orders_only=True)
+        self.assertEqual(event.position, 12)
+        s = replace(self.s, mode="running", events=events, order=event)
+        self.assertIn("ราคาเกิน", latest_signal(s))
+        self.assertNotIn("private", latest_signal(s))
+        self.assertIn("SELL", last_order(s))
+        self.assertIn("ยังไม่มี", latest_signal(replace(s, session="other")))
+        planb.record(journal, {"stage":"PREP","side":"BUY","lots":"0.01"})
+        with closing(journal.connect()) as db:
+            db.execute("CREATE TABLE desktop_pending(receipt,account_key,status,note)")
+            db.execute("INSERT INTO desktop_pending VALUES(1,?,'placed','55')", (self.account,))
+        planb.record(journal, {"stage":"CANCEL","side":"BUY"})
+        event, = activity.read_events(path, self.account, orders_only=True)
+        self.assertEqual(event.ticket, 55)
+        self.assertIn("BUY STOP", event.label)
+        self.assertIn("เอง", activity.read_events(path, self.account)[0].result)
+        journal.desktop_update(self.s.session, time.time(), "stopped", {"account_key": self.account})
+        planb.record(journal, {"stage":"BREAKEVEN"})
+        self.assertEqual(len(activity.read_events(path, self.account)), 4)
+
+    def test_only_broker_proof_can_close_or_cancel(self):
+        api = Mock(wraps=mt5)
+        for name in dir(mt5):
+            if name.startswith(("ORDER_STATE_", "DEAL_ENTRY_")):
+                setattr(api, name, getattr(mt5, name))
+        event = activity.Event(3, "session", time.time(), "BUY STOP", "placed", 55)
+        order = Obj(ticket=55, symbol="GOLD", state=mt5.ORDER_STATE_CANCELED, position_id=89)
+        api.history_orders_get.return_value = (order,)
+        self.assertEqual(activity.reconcile(api, event, (), (order,)), "waiting")
+        self.assertEqual(activity.reconcile(api, event, (), ()), "canceled")
+        order.state = mt5.ORDER_STATE_EXPIRED
+        self.assertEqual(activity.reconcile(api, event, (), ()), "expired")
+        order.state = mt5.ORDER_STATE_FILLED
+        self.assertEqual(activity.reconcile(api, event, (Obj(identifier=89,symbol="GOLD"),), ()), "open")
+        api.history_deals_get.return_value = None
+        self.assertEqual(activity.reconcile(api, event, (), ()), "unverified")
+        api.history_deals_get.return_value = [Obj(position_id=89, symbol="GOLD", entry=e, volume=0.01)
+                                             for e in (mt5.DEAL_ENTRY_IN, mt5.DEAL_ENTRY_OUT)]
+        self.assertEqual(activity.reconcile(api, event, (), ()), "closed")
+
+    def test_offline_shortcut_migration_preserves_unrelated_links(self):
+        # Redirect both Desktop and the application directory before executing the installer.
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        desktop = base / "Desktop"
+        desktop.mkdir()
+        rt = base / "MT5ScreenTrader"
+        exe = rt / "venv/Scripts/pythonw.exe"
+        exe.parent.mkdir(parents=True)
+        exe.touch()
+        (base / "bot_status.py").touch()
+        template = Path(__file__).with_name("status-shortcut.ps1").read_text(encoding="utf-8-sig")
+        token = "[Environment]::GetFolderPath('DesktopDirectory')"
+        self.assertEqual(template.count(token), 1)
+        script = base / "status-shortcut.ps1"
+        script.write_text(template.replace(token, "(Join-Path $PSScriptRoot 'Desktop')"), encoding="utf-8-sig")
+        test = base / "check.ps1"
+        test.write_text(r"""
+$ErrorActionPreference='Stop'
+$desktop=Join-Path $PSScriptRoot 'Desktop'
+$ws=New-Object -ComObject WScript.Shell
+$old=$ws.CreateShortcut((Join-Path $desktop 'Bot Status.lnk'))
+$old.TargetPath=Join-Path $PSScriptRoot 'MT5ScreenTrader\venv\Scripts\pythonw.exe'
+$old.Arguments='-B "{0}"' -f (Join-Path $PSScriptRoot 'bot_status.py')
+$old.WorkingDirectory=$PSScriptRoot
+$old.Save()
+$foreign=$ws.CreateShortcut((Join-Path $desktop 'Stop Bot.lnk'))
+$foreign.TargetPath=Join-Path $env:SystemRoot 'notepad.exe'
+$foreign.Save()
+& (Join-Path $PSScriptRoot 'status-shortcut.ps1')
+& (Join-Path $PSScriptRoot 'status-shortcut.ps1')
+""", encoding="utf-8-sig")
+        exe_ps = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        result = subprocess.run([exe_ps,"-NoProfile","-NonInteractive","-File",test],
+                                cwd=base, capture_output=True, env={**os.environ,"LOCALAPPDATA":str(base)},timeout=20)
+        self.assertEqual(result.returncode,0,result.stderr.decode(errors="replace"))
+        self.assertEqual({p.name for p in desktop.iterdir()}, {"Stop Bot.lnk","NONG ZUUS..lnk"})
+        self.assertEqual(len(list((rt / "legacy-links").rglob("Bot Status.lnk"))),1)

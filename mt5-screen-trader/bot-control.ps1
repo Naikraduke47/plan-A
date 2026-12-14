@@ -181,57 +181,7 @@ function Start-Trading {
     }
 }
 
-function Write-BotIcon($path, $isStart) {
-    Add-Type -AssemblyName System.Drawing
-    $bitmap = [Drawing.Bitmap]::new(64,64)
-    $graphics = [Drawing.Graphics]::FromImage($bitmap)
-    $memory = [IO.MemoryStream]::new()
-    $stream = $null
-    try {
-        $graphics.SmoothingMode = 'AntiAlias'
-        $color = if ($isStart) { [Drawing.Brushes]::ForestGreen } else { [Drawing.Brushes]::Firebrick }
-        $graphics.FillEllipse($color,1,1,62,62)
-        if ($isStart) {
-            $points = [Drawing.Point[]]@([Drawing.Point]::new(23,15),[Drawing.Point]::new(48,32),[Drawing.Point]::new(23,49))
-            $graphics.FillPolygon([Drawing.Brushes]::White,$points)
-        } else {
-            $graphics.FillRectangle([Drawing.Brushes]::White,19,19,26,26)
-        }
-        $bitmap.Save($memory,[Drawing.Imaging.ImageFormat]::Png)
-        $stream = [IO.BinaryWriter]::new([IO.File]::Create($path))
-        # ICONDIR and one ICONDIRENTRY for a 64px RGBA PNG.
-        $stream.Write([byte[]]@(0,0,1,0,1,0,64,64,0,0,1,0,32,0))
-        $stream.Write([int]$memory.Length)
-        $stream.Write([int]22)
-        $stream.Write($memory.ToArray())
-    } finally {
-        if ($stream) { $stream.Dispose() }
-        $memory.Dispose()
-        $graphics.Dispose()
-        $bitmap.Dispose()
-    }
-}
-
 function Install-Buttons {
-    $desktop = [Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)
-    if (!$desktop -or ![IO.Directory]::Exists($desktop)) { throw 'ไม่พบโฟลเดอร์ Desktop ของ Windows' }
-    $shell = New-Object -ComObject WScript.Shell
-    foreach ($button in @('Start','Stop')) {
-        $name = "$button Bot"
-        $path = Join-Path $desktop "$name.lnk"
-        $link = $shell.CreateShortcut($path)
-        if ((Test-Path -LiteralPath $path) -and ($link.TargetPath -ne $windowsPowerShell -or $link.Arguments -notlike '*\bot-control.ps1" -Action *')) {
-            throw "พบไอคอน $name ของโปรแกรมอื่นบน Desktop"
-        }
-        $icon = Join-Path $runtime "$button.ico"
-        Write-BotIcon $icon ($button -eq 'Start')
-        $link.TargetPath = $windowsPowerShell
-        $link.Arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "{0}" -Action {1}' -f $PSCommandPath, $button
-        $link.WorkingDirectory = $PSScriptRoot
-        $link.Description = if ($button -eq 'Start') { 'เริ่มเทรดตาม Alert ในบัญชีที่กำหนด' } else { 'หยุดส่งออเดอร์ใหม่' }
-        $link.IconLocation = "$icon,0"
-        $link.Save()
-    }
     & (Join-Path $PSScriptRoot 'status-shortcut.ps1')
 }
 
@@ -244,6 +194,10 @@ try {
     if (!(Test-Path -LiteralPath $python -PathType Leaf)) { throw 'ยังไม่พบ Python ของบอท กรุณาติดตั้งระบบให้เสร็จก่อน' }
     [void][IO.Directory]::CreateDirectory($stateDir)
     $observedStop = Get-LastStop
+    if ($Action -eq 'Start' -and $env:NONG_ZUUS_EXPECTED_STOP) {
+        $expected = if ($env:NONG_ZUUS_EXPECTED_STOP -eq 'none') { '' } else { $env:NONG_ZUUS_EXPECTED_STOP }
+        if ($expected -ne $observedStop) { throw 'มีคำสั่งหยุดใหม่ ยกเลิกการเริ่มบอท' }
+    }
     if ($Action -eq 'Start') {
         $startMutex = [Threading.Mutex]::new($false,"Local\MT5ScreenTrader-Start-$userSid")
         try { $startLocked = $startMutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $startLocked = $true }
@@ -268,7 +222,7 @@ try {
             Disable-LegacyTasks -StopRunning
             $message = Stop-Trading
             Install-Buttons
-            $message = "ติดตั้ง Start Bot และ Stop Bot บน Desktop แล้ว`n$message"
+            $message = "ติดตั้ง NONG ZUUS. บน Desktop แล้ว`n$message"
         }
     }
 } catch { $errorMessage = $_.Exception.Message }
@@ -283,6 +237,9 @@ if (!$Quiet) {
     Add-Type -AssemblyName System.Windows.Forms
     $symbol = if ($errorMessage) { 'Warning' } else { 'Information' }
     [void][Windows.Forms.MessageBox]::Show($message, "$Action Bot", 'OK', $symbol)
+}
+if ($errorMessage -and $Quiet -and $env:NONG_ZUUS_PANEL -eq '1' -and $errorMessage -match 'ngrok|webhook|tunnel|https|ConvertTo-SecureString') {
+    exit 22
 }
 if ($errorMessage) { throw $message }
 Write-Output $message

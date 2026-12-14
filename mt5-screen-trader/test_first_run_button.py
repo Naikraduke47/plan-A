@@ -51,6 +51,16 @@ class FirstStartButtonTests(unittest.TestCase):
     def test_cancel_without_webhook_keeps_fresh_install_stopped(self):
         self.run_button("cancelled")
 
+    def test_newer_stop_request_prevents_delayed_start(self):
+        (self.state / "desktop-last-stop.txt").write_text("b" * 32)
+        engine = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        result = subprocess.run(
+            [engine, "-NoProfile", "-NonInteractive", "-File", self.button, "-Action", "Start", "-Quiet"],
+            env={**os.environ, "LOCALAPPDATA": str(self.root), "NONG_ZUUS_EXPECTED_STOP": "a" * 32},
+            cwd=self.root, capture_output=True, timeout=15)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / "calls").exists())
+
     def test_confirmation_from_prior_failed_start_ends_before_trading(self):
         # The previous version left a review session when its account template was still blank.
         (self.state / "desktop-session.txt").write_text("a" * 32, encoding="ascii")

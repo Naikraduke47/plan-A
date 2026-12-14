@@ -97,23 +97,24 @@ class StatusTest(TestCase):
     def test_recorded_probe_does_not_imply_live_connection(self):
         self.state.mkdir()
         db = Journal(self.state / "alerts.sqlite3")
-        db.accept(Probe("tv-test-2026-12-14T13:31:59Z", time.time()), "capture")
+        db.accept(Probe("tv-test-2000-01-01T00:00:00Z", time.time()), "capture")
         data = status.inspect_state(self.state).rows
-        self.assertIn("tv-test-", data["TEST ล่าสุด"][1])
+        self.assertIn("tv-test-", status.latest_test(db.path)[1])
+        self.assertNotIn("TEST ล่าสุด", data)
         self.assertEqual(data["ตัวรับในเครื่อง"][1], "ปิดอยู่")
 
 
 class CompactStatusTest(TestCase):
     def panel(self, mode, *, real=False, issue="", clock=(1, "ผ่าน")):
         terminal = status.TerminalStatus(issue, status.account_label(1234, "real" if real else "demo"), real)
-        return status.summary(status.Snapshot(mode, terminal, {}), clock)
+        return status.summary(status.Snapshot(mode, terminal, {}, configured=True), clock)
 
     def test_demo_instructions_follow_bot_state(self):
-        self.assertIn("Start Bot", self.panel("stopped")[2])
+        self.assertIn("ตรวจบัญชี", self.panel("stopped")[2])
         title, color, hint = self.panel("running")
         self.assertIn("กำลังทำงาน", title)
         self.assertEqual(color, 1)
-        self.assertIn("Stop Bot", hint)
+        self.assertIn("เปิดคอมพิวเตอร์", hint)
 
     def test_real_requires_confirmation_and_warns_while_running(self):
         self.assertIn("ยืนยันใช้เงินจริง", self.panel("stopped", real=True)[2])
@@ -122,7 +123,7 @@ class CompactStatusTest(TestCase):
         self.assertEqual(self.panel("running", real=True)[1], 2)
 
     def test_clock_warning_visible_without_opening_details(self):
-        self.assertNotIn("Start Bot", self.panel("stopped", clock=None)[2])
+        self.assertIn("ตรวจเวลา", self.panel("stopped", clock=None)[2])
         for mode in ("stopped", "running", "clock-paused"):
             self.assertEqual(self.panel(mode, clock=(2, "Sync now"))[1:], (2, "Sync now"))
         self.assertIn("พัก", self.panel("clock-paused")[0])

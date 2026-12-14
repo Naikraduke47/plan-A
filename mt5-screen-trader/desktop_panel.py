@@ -1,0 +1,387 @@
+"""Single-instance Windows panel. Opening it never starts trading."""
+from concurrent.futures import ThreadPoolExecutor
+import os
+import time
+import tkinter as tk
+from tkinter import messagebox
+from tkinter.scrolledtext import ScrolledText
+
+import win32api
+import win32con as wc
+import win32event
+import win32gui
+
+from bot_status import Snapshot, TerminalStatus, clock_status, inspect_state, summary
+from panel_state import VERSION, check_version, connection, control, counts, help_text, last_order, latest_signal, run_control
+from receiver import STATE, check_tunnel
+
+BRAND = "NONG ZUUS."
+ICON = STATE.parent / "NongZuus.ico"
+NAVY, MUTED, GREEN, RED = "#10384b", "#475e70", "#00674f", "#a4242f"
+PALE, BLUE, AMBER = "#eff5f8", "#145885", "#934000"
+
+
+class Tray:
+    """Use the Tk event loop to receive Windows notification area clicks."""
+    def __init__(self, restore):
+        self.restore = restore
+        self.hwnd = None
+
+    def hide(self):
+        try:
+            if not self.hwnd:
+                wcdef = win32gui.WNDCLASS()
+                wcdef.hInstance = win32api.GetModuleHandle(None)
+                wcdef.lpszClassName = "NongZuus.Tray"
+                wcdef.lpfnWndProc = {wc.WM_USER+1: self.clicked}
+                atom = win32gui.RegisterClass(wcdef)
+                self.hwnd = win32gui.CreateWindow(atom, BRAND, 0, 0, 0, 0, 0, 0, 0, wcdef.hInstance, None)
+                self.icon = win32gui.LoadImage(0, str(ICON), wc.IMAGE_ICON, 0, 0,
+                                               wc.LR_LOADFROMFILE | wc.LR_DEFAULTSIZE)
+            flags = win32gui.NIF_ICON | win32gui.NIF_MESSAGE | win32gui.NIF_TIP
+            win32gui.Shell_NotifyIcon(win32gui.NIM_ADD, (self.hwnd, 1, flags, wc.WM_USER+1, self.icon, BRAND))
+            return True
+        except Exception:
+            return False
+
+    def clicked(self, hwnd, msg, wparam, lparam):
+        if lparam in (wc.WM_LBUTTONUP, wc.WM_RBUTTONUP):
+            self.restore()
+        return 0
+
+    def remove(self):
+        if self.hwnd:
+            try:
+                win32gui.Shell_NotifyIcon(win32gui.NIM_DELETE, (self.hwnd, 1))
+            except win32gui.error:
+                pass
+
+
+class Panel:
+    def __init__(self, root, wake):
+        self.root, self.wake = root, wake
+        self.tray = Tray(self.restore)
+        self.pool = ThreadPoolExecutor(5)
+        self.tasks = {}
+        self.s = None
+        self.clock = self.tunnel = None
+        self.next_state = self.next_clock = self.next_tunnel = 0
+        self.block_until = self.generation = self.last_read = 0
+        self.notice = self.action = ""
+        self.details = None
+        self.warned = False
+        self.awaiting = False
+        self.stopping = False
+        self.root.title(BRAND + "  •  ควบคุมบอท")
+        root.configure(bg="white")
+        root.resizable(False, False)
+        if ICON.exists():
+            root.iconbitmap(str(ICON))
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        self.build()
+        self.tick()
+
+    def build(self):
+        root = self.root
+        dpi = root.winfo_fpixels("1i")
+        small = root.winfo_screenheight() / dpi < 7.3
+        self.size = 13 if small else 15
+        pad = 12 if small else 20
+        width = int(min(dpi * 4.9, root.winfo_screenwidth() - 48))
+        root.minsize(width, 1)
+        font = "Leelawadee UI"
+        root.option_add("*Font", "{Leelawadee UI} " + str(self.size))
+        top = tk.Frame(root, bg=NAVY, padx=pad, pady=9)
+        top.pack(fill="x")
+        tk.Label(top, text=BRAND, bg=NAVY, fg="white", font=("Segoe UI", 16, "bold")).pack(side="left")
+        tk.Label(top, text="GOLD", bg=NAVY, fg="#8fdfcf", font=("Segoe UI", 12, "bold")).pack(side="right")
+        bar = tk.Frame(root, bg=PALE, padx=pad, pady=5)
+        bar.pack(side="bottom", fill="x")
+        self.stamp = tk.Label(bar, text="กำลังตรวจ…", bg=PALE, fg=MUTED, font=(font, 11))
+        self.stamp.pack(side="left")
+        tk.Button(bar, text="ประวัติและขอความช่วยเหลือ", command=self.history, relief="flat",
+                  bg=PALE, fg=BLUE, font=(font, 12, "bold"), cursor="hand2").pack(side="right")
+        panel = tk.Frame(root, bg="white", padx=pad, pady=pad)
+        panel.pack(fill="x")
+
+        def label(size, bold=False, **kw):
+            return tk.Label(panel, fg=NAVY, bg="white", font=(font, size, "bold" if bold else "normal"),
+                            wraplength=width - pad*2 - 10, **kw)
+
+        self.title = label(self.size + 7, True, text="กำลังตรวจสถานะ…")
+        self.title.pack(fill="x")
+        self.account = label(self.size + 1, True, pady=4)
+        self.account.pack(fill="x", pady=(6, 8))
+        self.body = tk.Frame(panel, bg="white")
+        self.body.pack(fill="x")
+        self.rows = {}
+        for key in ("MT5", "รับสัญญาณ", "จำนวนไม้ GOLD", "สัญญาณล่าสุด", "ไม้ล่าสุด"):
+            row = tk.Frame(self.body, bg="white", pady=2)
+            tk.Label(row, text=key, bg="white", fg=MUTED, font=(font, self.size-2)).pack(side="left", anchor="n")
+            val = tk.Label(row, bg="white", fg=NAVY, font=(font, self.size-1, "bold"),
+                           justify="right", wraplength=int(width * .65))
+            val.pack(side="right")
+            self.rows[key] = row, val
+        self.hint = label(self.size-1)
+        self.hint.pack(fill="x", pady=(4, 6))
+        self.sync = tk.Button(panel, text="แก้ไขเวลาเครื่อง", relief="flat", bg=PALE, fg=BLUE, command=self.fix_time)
+        self.button = tk.Button(panel, text="กำลังตรวจสอบ…", font=(font, self.size+3, "bold"),
+                                relief="flat", bd=0, pady=9, bg=PALE, state="disabled",
+                                disabledforeground=MUTED, activeforeground="white", command=self.click)
+        self.button.pack(fill="x", pady=(5, 0))
+        self.button.bind("<Double-Button-1>", lambda e: "break")
+        self.button.bind("<ButtonPress-1>", self.on_press)
+        self.button.bind("<KeyPress-space>", self.on_press)
+        self.pressed = None
+
+    def on_press(self, event):
+        self.pressed = (self.action, self.s.terminal.identity if self.s else "")
+
+    def show_rows(self, data):
+        for key, (row, label) in self.rows.items():
+            value = data.get(key)
+            if value:
+                label.configure(text=value)
+                if not row.winfo_manager():
+                    others = list(self.rows)
+                    after = [self.rows[k][0] for k in others[others.index(key)+1:] if self.rows[k][0].winfo_manager()]
+                    row.pack(fill="x", **({"before": after[0]} if after else {}))
+            else:
+                row.pack_forget()
+
+    def render(self):
+        s = self.s
+        if not s:
+            return
+        title, level, hint = summary(s, self.clock)
+        terminal = s.terminal
+        active = s.mode == "running"
+        starting = "Start" in self.tasks
+        stopping = self.stopping
+        action, caption = control(s, self.clock, starting, stopping)
+        if stopping:
+            title, level, hint = "กำลังหยุดทำงาน…", 0, "รอยืนยันจาก MT5 ไม้เดิมยังมีผล"
+        elif starting and s.mode not in ("confirming", "running"):
+            title, level, hint = "กำลังเริ่มทำงาน…", 0, "กำลังตรวจบัญชีและระบบรับสัญญาณ"
+        elif self.notice:
+            hint, level = self.notice, 2
+        elif s.mode == "stopped" and not terminal.issue and s.details.get("account_key") and self.clock and self.clock[0] == 1 and s.configured:
+            hint = "การหยุดบอทไม่ปิดหรือยกเลิกไม้ใน MT5"
+            if terminal.real:
+                hint += "\nต้องยืนยันใช้เงินจริงทุกครั้งที่เริ่ม"
+        data = {}
+        if active or s.mode == "clock-paused":
+            link = connection(s, self.tunnel)
+            ok = link == "พร้อมรับสัญญาณ"
+            data["MT5"] = "เชื่อมต่อแล้ว" if not terminal.issue and active and s.details else "ตรวจสอบใน MT5"
+            data["รับสัญญาณ"] = link
+            if not ok and active and not terminal.issue:
+                level = 0 if self.tunnel is None and link == "กำลังตรวจสอบ" else 2
+                if level == 2:
+                    hint = "ตรวจอินเทอร์เน็ตและระบบรับสัญญาณ"
+            data["สัญญาณล่าสุด"] = latest_signal(s)
+            data["ไม้ล่าสุด"] = last_order(s)
+            data["จำนวนไม้ GOLD"] = counts(s) or "ตรวจจำนวนใน MT5"
+        elif s.mode in ("stopped", "review") and s.details.get("account_key") and not starting:
+            data["จำนวนไม้ GOLD"] = counts(s) or "ตรวจจำนวนใน MT5"
+        self.show_rows(data)
+        self.title.configure(text="●  " + title, fg=(MUTED, GREEN, RED)[level])
+        self.account.configure(text=terminal.account, fg=AMBER if terminal.real else BLUE,
+                               bg="#fff1dd" if terminal.real else "#eaf4ff")
+        self.hint.configure(text=hint, fg=RED if level == 2 else MUTED)
+        if self.clock and self.clock[0] == 2 and not terminal.issue:
+            self.sync.pack(before=self.button, fill="x")
+        else:
+            self.sync.pack_forget()
+        if self.awaiting or time.monotonic() < self.block_until:
+            action = ""
+        self.action = action
+        color = RED if action == "Stop" else AMBER if action == "Review" else GREEN
+        self.button.configure(text=caption, bg=color if action else PALE, fg="white",
+                              activebackground=color, cursor="hand2" if action else "",
+                              state="normal" if action else "disabled")
+
+    def click(self):
+        action = self.action
+        if not action or self.pressed != (action, self.s.terminal.identity) or time.monotonic() < self.block_until:
+            return
+        self.pressed = None
+        if action == "Review":
+            reviewed = (self.s.terminal.identity, self.s.session, self.s.stop_token)
+            if not messagebox.askokcancel("ตรวจสอบก่อนเริ่มใหม่",
+                    "ตรวจรายการและประวัติใน MT5 แล้วหรือยัง?\nหากไม่แน่ใจ ให้ยกเลิกและขอความช่วยเหลือ\n"
+                    "กดตกลงเพื่อเริ่มบอทรอบใหม่", default="cancel", parent=self.root):
+                return
+            if (self.action != action or
+                    reviewed != (self.s.terminal.identity, self.s.session, self.s.stop_token)):
+                self.notice = "บัญชีหรือรอบการทำงานเปลี่ยน กรุณาตรวจ MT5 อีกครั้ง"
+                self.render()
+                return
+            action = "Start"
+        if action == "Start" and time.monotonic() - self.last_read > 5:
+            self.next_state = 0
+            self.notice = "กรุณารอตรวจบัญชี แล้วกดเริ่มอีกครั้ง"
+            self.render()
+            return
+        self.generation += 1
+        self.notice = ""
+        self.stopping = action == "Stop"
+        self.block_until = time.monotonic() + 0.75
+        self.tasks[action] = (self.generation, self.pool.submit(run_control, action, self.s))
+        self.next_state = 0
+        self.render()
+
+    def tick(self):
+        now = time.monotonic()
+        if win32event.WaitForSingleObject(self.wake, 0) == wc.WAIT_OBJECT_0:
+            self.restore()
+        changed = False
+        for name, (key, future) in list(self.tasks.items()):
+            if not future.done():
+                continue
+            del self.tasks[name]
+            changed = True
+            failed = future.exception() is not None
+            result = None if failed else future.result()
+            if name in ("Start", "Stop"):
+                if key != self.generation:
+                    continue
+                self.notice = "ตรวจผลไม่ได้ กรุณาตรวจ MT5" if failed else result
+                self.generation += 1
+                self.awaiting = True
+                self.next_state = 0
+                self.block_until = now + 0.6
+            elif name == "state" and key == self.generation:
+                old = self.s
+                self.s = result or Snapshot("unknown", TerminalStatus(), {})
+                self.last_read = now
+                if not old or (old.session, old.mode, old.health) != (self.s.session, self.s.mode, self.s.health):
+                    self.tunnel = None
+                    self.next_tunnel = 0
+                if self.awaiting:
+                    self.awaiting = self.stopping = False
+                    if not self.notice and self.s.mode == "stopped" and self.s.details.get("reason") == "live confirmation canceled":
+                        self.notice = "ยกเลิกการใช้เงินจริงแล้ว บอทยังหยุดอยู่"
+                self.stamp.configure(text="ตรวจไม่ได้" if failed else time.strftime("อัปเดต %H:%M:%S"))
+            elif name == "clock":
+                self.clock = result or (2, "ตรวจเวลาไม่ได้ กรุณาตรวจอินเทอร์เน็ต")
+                self.next_clock = now + (60 if self.clock[0] == 1 else 10)
+            elif name == "tunnel" and self.s and key == (self.s.session, self.s.health):
+                self.tunnel = result or "unavailable"
+                self.next_tunnel = now + (60 if self.tunnel == "ready" else 15)
+            elif name == "version" and self.details and self.details.winfo_exists():
+                self.version.configure(text=result or "ตรวจรุ่นไม่ได้", state="normal")
+        if self.block_until and now >= self.block_until:
+            self.block_until = 0
+            changed = True
+        if now >= self.next_state and "state" not in self.tasks:
+            self.tasks["state"] = (self.generation, self.pool.submit(inspect_state, STATE))
+            self.next_state = now + (1 if self.stopping or "Start" in self.tasks else 3)
+        if now >= self.next_clock and "clock" not in self.tasks:
+            self.tasks["clock"] = (0, self.pool.submit(clock_status))
+        if (self.s and self.s.mode == "running" and self.s.health in ("demo", "live")
+                and now >= self.next_tunnel and "tunnel" not in self.tasks):
+            self.tasks["tunnel"] = ((self.s.session, self.s.health),
+                                    self.pool.submit(check_tunnel, STATE, self.s.health))
+        if changed:
+            self.render()
+        self.root.after(150, self.tick)
+
+    def fix_time(self):
+        os.startfile("ms-settings:dateandtime")
+        self.next_clock = 0
+
+    def copy_help(self):
+        if self.s:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(help_text(self.s, self.clock, self.tunnel))
+            messagebox.showinfo("คัดลอกข้อความแล้ว", "วางข้อความในแชต AI เพื่อให้ช่วยตรวจเครื่องนี้\n"
+                               "ยังไม่ได้ส่งข้อมูลให้ใคร", parent=self.details)
+
+    def history(self):
+        if not self.s:
+            return
+        if self.details and self.details.winfo_exists():
+            self.details.destroy()
+        w = self.details = tk.Toplevel(self.root, bg="white")
+        w.title(BRAND + "  •  ประวัติและความช่วยเหลือ")
+        w.transient(self.root)
+        tk.Label(w, text=self.s.terminal.account, bg=NAVY, fg="white", pady=8).pack(fill="x")
+        bottom = tk.Frame(w, bg=PALE, padx=12, pady=8)
+        bottom.pack(fill="x", side="bottom")
+        tk.Button(bottom, text="คัดลอกข้อความขอความช่วยเหลือ", relief="flat", fg="white", bg=BLUE,
+                  command=self.copy_help).pack(side="left")
+        tk.Button(bottom, text="กลับ", command=w.destroy, relief="flat", bg=PALE, fg=NAVY).pack(side="right")
+        self.version = tk.Button(w, text="รุ่น " + VERSION + "   •   ตรวจรุ่นใหม่บน GitHub",
+                                 fg=BLUE, bg="white", relief="flat", font=("Leelawadee UI", 12),
+                                 command=self.check_update, wraplength=460)
+        self.version.pack(fill="x", side="bottom")
+        box = ScrolledText(w, wrap="word", font=("Leelawadee UI", 13), width=48, height=15,
+                           padx=16, pady=10, relief="flat", bg="white", fg=NAVY)
+        box.pack(fill="both", expand=True)
+        box.tag_configure("head", font=("Leelawadee UI", 14, "bold"), foreground=BLUE)
+        s = self.s
+        box.insert("end", "ข้อมูล ณ " + time.strftime("%d/%m/%Y %H:%M:%S") + "\n", "head")
+        box.insert("end", "ระบบรับสัญญาณ  " + connection(s, self.tunnel) + "\n")
+        box.insert("end", "จำนวนไม้รวมทุกไม้ GOLD ในบัญชีนี้\n")
+        box.insert("end", (counts(s) or "ตรวจจำนวนล่าสุดใน MT5") + "\n")
+        if s.order:
+            box.insert("end", "\nไม้ล่าสุดที่บอทส่งสำเร็จ\n", "head")
+            box.insert("end", last_order(s) + "\n")
+        box.insert("end", "\nประวัติสัญญาณของบัญชีนี้\n", "head")
+        if not s.events:
+            box.insert("end", "ยังไม่มีประวัติให้แสดง\n" if s.events == () else "ตรวจประวัติใน MT5\n")
+        for event in s.events or ():
+            box.insert("end", event.line() + "\n" + event.result + "\n\n")
+        box.insert("end", "\nตรวจสถานะไม้ปัจจุบันใน MT5 เสมอ\n"
+                   "การหยุดบอทไม่ปิดไม้และไม่ยกเลิกไม้รอราคา\n"
+                   "ตรวจการเปิดแจ้งเตือนใน TradingView แยกต่างหาก")
+        box.configure(state="disabled")
+        w.bind("<Escape>", lambda e: w.destroy())
+
+    def check_update(self):
+        if "version" not in self.tasks:
+            self.version.configure(text="กำลังตรวจรุ่น…", state="disabled")
+            self.tasks["version"] = (0, self.pool.submit(check_version))
+
+    def restore(self):
+        self.tray.remove()
+        self.root.deiconify()
+        self.root.lift()
+        self.root.focus_force()
+        self.next_state = 0
+
+    def close(self):
+        safe = (self.s and self.s.mode == "stopped" and self.s.health == "offline"
+                and not self.stopping and not self.awaiting and "Start" not in self.tasks
+                and time.monotonic() - self.last_read < 6)
+        if safe:
+            self.tray.remove()
+            self.pool.shutdown(wait=False, cancel_futures=True)
+            self.root.destroy()
+            return
+        if not self.warned:
+            if not messagebox.askokcancel("ย่อหน้าต่าง", "การย่อหน้าต่างจะไม่หยุดบอท\n"
+                    "เปิดไอคอน NONG ZUUS. อีกครั้งเพื่อกลับมา\nหากต้องการหยุด ให้กดยกเลิกแล้วเลือกหยุดทำงาน",
+                    default="cancel", parent=self.root):
+                return
+            self.warned = True
+        if self.tray.hide():
+            self.root.withdraw()
+        else:
+            self.root.iconify()
+
+
+def main():
+    # The named event doubles as a singleton handle and a request to reveal the first window.
+    wake = win32event.CreateEvent(None, False, False, r"Local\NongZuus.DesktopPanel")
+    if win32api.GetLastError() == 183:
+        win32event.SetEvent(wake)
+        return
+    root = tk.Tk()
+    Panel(root, wake)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

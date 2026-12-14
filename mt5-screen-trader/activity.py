@@ -1,0 +1,168 @@
+"""Account-scoped display data. Only the already-connected worker queries the broker."""
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+import json
+import re
+import sqlite3
+import time
+
+
+def reason_text(note):
+    for key, text in (
+        ("bar before start", "บอทเริ่มกลางแท่ง รอสัญญาณแท่งถัดไป"),
+        ("beyond limit", "ราคาเกินระยะที่กำหนด"),
+        ("signal_expired", "สัญญาณหมดอายุ"),
+        ("signal_in_future", "เวลาของสัญญาณอยู่ในอนาคต"),
+        ("existing GOLD", "มีไม้เดิมหรืออ่านรายการไม่ได้"),
+        ("clock", "ต้องตรวจเวลาเครื่อง"),
+        ("worker stopped", "ผู้ใช้หยุดบอท"),
+        ("no recent quote", "ยังไม่มีราคาใหม่"),
+        ("margin", "ตรวจเงินประกันใน MT5"),
+        ("volume", "ตรวจขนาดล็อต"),
+        ("lot", "ตรวจขนาดล็อต"),
+        ("SL/TP", "ตรวจราคา SL และ TP"),
+        ("account", "ตรวจบัญชีใน MT5"),
+        ("disconnected", "MT5 ขาดการเชื่อมต่อ"),
+        ("restart", "ระบบเริ่มใหม่"),
+        ("pending preflight", "โบรกเกอร์ไม่รับเงื่อนไข"),
+        ("tradable", "ยังซื้อขายไม่ได้"),
+    ):
+        if key in note:
+            return text
+    return "ตรวจเงื่อนไขใน MT5"
+
+
+OBSERVATIONS = {
+    "CANCEL": "แจ้งยกเลิก • ตรวจและยกเลิกใน MT5 เอง",
+    "BREAKEVEN": "แจ้งเลื่อน SL • ตรวจและแก้ใน MT5 เอง",
+    "FILLED": "แจ้งเข้าไม้จากกราฟ • ตรวจใน MT5",
+    "STOP_LOSS_HIT": "กราฟถึง SL • ตรวจใน MT5",
+    "TAKE_PROFIT_HIT": "กราฟถึง TP • ตรวจใน MT5",
+    "SAME_BAR": "หลายเหตุการณ์ในแท่งเดียว • ตรวจใน MT5",
+    "PREP": "รับสัญญาณรอราคา • ยังไม่ยืนยันการวาง",
+    "SIGNAL": "บันทึกสัญญาณเท่านั้น",
+}
+OUTCOMES = {
+    "filled": "เคยจับคู่แล้ว", "placed": "เคยวางไม้แล้ว", "canceled": "ยกเลิกแล้ว",
+    "queued": "รอดำเนินการ", "preparing": "กำลังตรวจเงื่อนไข", "submitting": "กำลังรอยืนยันผล",
+    "uncertain": "ยังไม่ทราบผล • ตรวจประวัติใน MT5", "recorded": "บันทึกอย่างเดียว",
+    "reviewed": "ตรวจสอบแล้ว", "open": "เปิดอยู่", "closed": "ปิดแล้ว",
+    "waiting": "กำลังรอราคา", "expired": "หมดอายุแล้ว", "partial": "จับคู่บางส่วน",
+    "failed": "โบรกเกอร์ปฏิเสธ", "unverified": "ตรวจสถานะใน MT5",
+}
+
+
+@dataclass(frozen=True)
+class Event:
+    key: int
+    session: str
+    received: float
+    label: str
+    result: str
+    ticket: int = 0
+    position: int = 0
+
+    def line(self):
+        return datetime.fromtimestamp(self.received).strftime("%d/%m %H:%M:%S") + "   " + self.label
+
+
+def read_events(path, account_key, *, orders_only=False):
+    if not account_key or not path.is_file():
+        return []
+    with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True, timeout=0.3)) as db:
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "desktop_events" not in tables:
+            return []
+        if "planb_receipts" not in tables:
+            return []
+        pending = ("desktop_pending" if "desktop_pending" in tables else
+                   "(SELECT NULL receipt,NULL account_key,NULL status,NULL note)")
+        query = f"""SELECT e.id,e.session,e.received,coalesce(s.payload,r.event_json),
+                   coalesce(s.status,p.status),coalesce(s.note,p.note,'')
+                   FROM desktop_events e LEFT JOIN signals s ON s.id=e.signal_id
+                   LEFT JOIN planb_receipts r ON r.id=e.receipt
+                   LEFT JOIN {pending} p ON p.receipt=r.id AND p.account_key=e.account_key
+                   WHERE e.account_key=?"""
+        if orders_only:
+            query += " AND (s.status='filled' OR p.status='placed') ORDER BY e.id DESC LIMIT 1"
+        else:
+            query += " ORDER BY e.id DESC LIMIT 25"
+        rows = db.execute(query, (account_key,)).fetchall()
+    events = []
+    for key, session, received, payload, status, note in rows:
+        data = json.loads(payload or "{}")
+        stage = data.get("stage", "SIGNAL")
+        side = data.get("side")
+        label = side if side in ("BUY", "SELL") else "สัญญาณ"
+        if stage == "PREP":
+            label += " STOP"
+        lots = str(data.get("lots", ""))
+        if re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,8})?", lots):
+            label += "  " + lots + " ล็อต"
+        result = OUTCOMES.get(status, OBSERVATIONS.get(stage, "ตรวจใน MT5"))
+        if status in ("skipped", "rejected"):
+            result = "ข้าม • " + reason_text(note)
+        ticket = position = 0
+        if status == "placed" and re.fullmatch(r"[0-9]{1,20}", note):
+            ticket = int(note)
+        if status == "filled":
+            match = re.match(r"order=(\d+) deal=\d+ position=(\d+)\b", note)
+            if match:
+                ticket, position = map(int, match.groups())
+        events.append(Event(key, session, received, label, result, ticket, position))
+    return events
+
+
+def reconcile(api, event, positions, pending):
+    """Derive a status only from the broker ticket/position, never from a chart message."""
+    if not event.ticket:
+        return "unverified"
+    position = event.position
+    if not position:
+        if any(o.ticket == event.ticket and o.symbol == "GOLD" for o in pending):
+            return "waiting"
+        orders = api.history_orders_get(ticket=event.ticket)
+        if not orders or len(orders) != 1:
+            return "unverified"
+        order = orders[0]
+        if order.ticket != event.ticket or order.symbol != "GOLD":
+            return "unverified"
+        if order.state != api.ORDER_STATE_FILLED:
+            return {api.ORDER_STATE_EXPIRED: "expired", api.ORDER_STATE_CANCELED: "canceled",
+                    api.ORDER_STATE_REJECTED: "failed", api.ORDER_STATE_PARTIAL: "partial"}.get(
+                        order.state, "unverified")
+        position = order.position_id
+    if not position or positions is None:
+        return "unverified"
+    if any(p.identifier == position and p.symbol == "GOLD" for p in positions):
+        return "open"
+    deals = api.history_deals_get(position=position)
+    if not deals or any(d.position_id != position or d.symbol != "GOLD" for d in deals):
+        return "unverified"
+    entered = sum(Decimal(str(d.volume)) for d in deals if d.entry == api.DEAL_ENTRY_IN)
+    exited = sum(Decimal(str(d.volume)) for d in deals if d.entry in (api.DEAL_ENTRY_OUT, api.DEAL_ENTRY_OUT_BY))
+    return "closed" if entered and entered == exited else "unverified"
+
+
+def update_book(api, broker, path, details):
+    # Read between dispatches only. A failed diagnostic must not alter an order decision.
+    details.update(positions=None, orders=None, book_time=None, latest=None)
+    try:
+        broker.account()
+        positions = api.positions_get(symbol=broker.symbol)
+        pending = api.orders_get(symbol=broker.symbol)
+        if positions is None or pending is None:
+            return
+        broker.account()
+        details.update(positions=len(positions), orders=len(pending), book_time=time.time())
+        events = read_events(path, details["account_key"], orders_only=True)
+        if events:
+            last = events[0]
+            state = reconcile(api, last, positions, pending)
+            broker.account()
+            details["latest"] = [last.key, state]
+    except Exception:
+        # Do not publish exception text (can contain private terminal data).
+        details["latest"] = None

@@ -143,5 +143,8 @@ def parse_market_alert(body, symbol):
 def record(journal, event):
     # A receipt is not an instruction to trade, including on duplicate deliveries.
     with closing(journal.connect()) as db:
-        db.execute("INSERT INTO planb_receipts(received_utc,event_json) VALUES (?,?)",
-                   (time.time(), json.dumps(event, sort_keys=True)))
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("INSERT INTO planb_receipts(received_utc,event_json) VALUES (?,?)",
+                         (time.time(), json.dumps(event, sort_keys=True)))
+        journal.record_event(db, receipt=row.lastrowid)
+        db.commit()
