@@ -1,6 +1,7 @@
 """Thai desktop diagnostics. Opening or refreshing this window never starts MT5 or the bot."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import datetime
 import json
 import os
@@ -90,6 +91,20 @@ def account_label(login, kind):
     return ("เดโม" if kind == "demo" else "บัญชีจริง") + " ••••" + (digits[-2:] if len(digits) > 2 else "")
 
 
+@dataclass(frozen=True)
+class TerminalStatus:
+    issue: str = ""
+    account: str = "ยังไม่พบบัญชี"
+    real: bool = False
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    mode: str
+    terminal: TerminalStatus
+    rows: dict
+
+
 def mt5_status(target, session_key=None):
     # Read only the existing terminal's title. MT5 initialization can launch a closed terminal.
     import win32gui
@@ -97,27 +112,23 @@ def mt5_status(target, session_key=None):
     try:
         hwnd = terminal_windows().get(target.terminal)
         if not hwnd:
-            return 0, "เปิด MT5 ที่ใช้ติดตั้ง แล้วล็อกอินบัญชีที่ต้องการ"
+            return TerminalStatus("เปิด MT5 ที่ใช้ติดตั้ง แล้วล็อกอินบัญชีที่ต้องการ")
         title = win32gui.GetWindowText(hwnd)
     except (OSError, win32gui.error):
-        return 0, "อ่านหน้าต่าง MT5 ไม่ได้ • กดตรวจใหม่"
+        return TerminalStatus("อ่านหน้าต่าง MT5 ไม่ได้ กดรายละเอียดแล้วตรวจใหม่")
     match = re.match(r"^([0-9]+) - ([^:]+): (Demo|Real) Account - ", title)
     if not match:
-        return 0, "ตรวจบัญชีใน MT5 และเลือกภาษาอังกฤษ"
+        return TerminalStatus("ตรวจบัญชีใน MT5 และเลือกภาษาอังกฤษ")
     login, server, kind = match.groups()
     kind = kind.lower()
-    label = account_label(login, kind)
+    issue = ""
     if server != target.server:
-        return 2, "กรุณาสลับเป็น CastleMarket-Server ใน MT5"
-    if not title[match.end():].startswith("Hedge - ") or " - [GOLD," not in title:
-        return 2, f"{label} • ใช้บัญชี Hedging และเปิดกราฟ GOLD"
-    if session_key:
-        if DemoTarget(int(login), target.terminal, server, kind).identity != session_key:
-            return 2, f"{label} • บัญชีเปลี่ยน กด Stop ก่อนเริ่มรอบใหม่"
-        return (1 if kind == "demo" else 2), f"{label} ตรงกับบัญชีรอบนี้"
-    if kind == "real":
-        return 2, f"{label} • ต้องยืนยันใช้เงินจริงเมื่อกด Start"
-    return 1, f"{label} • Start จะตรวจบัญชีนี้อีกครั้ง"
+        issue = "กรุณาสลับเป็น CastleMarket-Server ใน MT5"
+    elif session_key and DemoTarget(int(login), target.terminal, server, kind).identity != session_key:
+        issue = "บัญชีเปลี่ยน กด Stop Bot ก่อนเริ่มรอบใหม่"
+    elif not title[match.end():].startswith("Hedge - ") or " - [GOLD," not in title:
+        issue = "ใช้บัญชี Hedging และเปิดกราฟ GOLD"
+    return TerminalStatus(issue, account_label(login, kind), kind == "real")
 
 
 def inspect_state(state):
@@ -153,7 +164,7 @@ def inspect_state(state):
                             "live": "กำลังรับสัญญาณบัญชีจริง"}.get(health, "ตรวจไม่ได้")),
     }
     identity = None
-    rows["บัญชีใน MT5"] = (0, "รอข้อมูลบัญชีที่ตั้งไว้")
+    terminal = TerminalStatus("กดรายละเอียด แล้วเลือกผูกเดโม Castle Market", "ยังไม่ผูกเดโม")
     try:
         rt = state.parent
         if needs_setup(rt):
@@ -165,7 +176,7 @@ def inspect_state(state):
             identity = session_key or t.identity
             profile = (1 if t.account_type == "demo" else 2,
                        f"{account_label(t.login, t.account_type)}  •  {t.server} / {t.symbol}")
-            rows["บัญชีใน MT5"] = mt5_status(t, session_key)
+            terminal = mt5_status(t, session_key)
             if session_key:
                 kind = details.get("account_type")
                 suffix = details.get("account", "")
@@ -174,12 +185,43 @@ def inspect_state(state):
                                ("บัญชีจริง " if kind == "real" else "เดโม ") + suffix + " • เฉพาะรอบนี้")
     except (OSError, ValueError, TypeError, KeyError):
         profile = (2, "ตรวจไฟล์บัญชีและตำแหน่ง MT5 • รองรับเฉพาะ Castle Market")
+        terminal = TerminalStatus(profile[1])
     rows["บัญชีที่ตั้งไว้"] = profile
     test = latest_test(db)
     rows["TEST ล่าสุด"] = (0, "ยังไม่มี TEST" if not test else "  •  ".join(test))
     rows["ผลส่งเดโมล่าสุด"] = latest_demo_order(db)
     rows["Pending ล่าสุด"] = latest_pending(db, identity)
-    return rows
+    return Snapshot(mode, terminal, rows)
+
+
+def summary(snapshot, clock):
+    """Return the headline, its color index and one next step, independent of historical orders."""
+    mode, terminal = snapshot.mode, snapshot.terminal
+    if mode == "review":
+        return "ต้องตรวจสอบ MT5", 2, "ตรวจออเดอร์และประวัติใน MT5 ก่อนเริ่มใหม่"
+    if mode not in ("running", "stopped", "starting", "confirming", "clock-paused"):
+        return "ตรวจสถานะไม่ได้", 2, "กดรายละเอียด แล้วเลือกตรวจใหม่"
+    if mode == "confirming":
+        return "รอยืนยันบัญชีจริง", 2, terminal.issue or "ยังไม่ส่งคำสั่ง ตรวจบัญชีก่อนยืนยันใช้เงินจริง"
+    if mode == "clock-paused":
+        return "บอทพักส่งคำสั่ง", 2, terminal.issue or (
+            clock[1] if clock and clock[0] == 2 else "รอบอทตรวจเวลา Windows อีกครั้ง")
+    title = "บอท" + MODES[mode]
+    if terminal.issue:
+        return title, 2, terminal.issue
+    if not clock:
+        return title, 0, "กำลังตรวจเวลา Windows…"
+    if clock[0] != 1:
+        return title, 2, clock[1]
+    if mode == "stopped":
+        if terminal.real:
+            return title, 2, "เมื่อกด Start Bot ต้องยืนยันใช้เงินจริงทุกครั้ง"
+        return title, 0, "เริ่มด้วยไอคอน Start Bot บนเดสก์ท็อป"
+    if mode == "starting":
+        return title, 0, "รอตรวจสอบบัญชีใน MT5"
+    if terminal.real:
+        return title, 2, "กำลังใช้เงินจริง กด Stop Bot ก่อนสลับบัญชี"
+    return title, 1, "กด Stop Bot ก่อนสลับบัญชีใน MT5"
 
 
 def clock_status():
@@ -196,34 +238,71 @@ def clock_status():
 def main():
     root = tk.Tk()
     root.title("Bot Status  •  Castle Market")
-    root.configure(bg="#f3f6fa")
+    root.configure(bg="white")
     root.option_add("*Font", "{Leelawadee UI} 11")
-    tk.Label(root, text="สถานะบอท   /   Castle Market", bg="#142c43", fg="white",
-             font=("Leelawadee UI", 17, "bold"), padx=24, pady=15, anchor="w").pack(fill="x")
-    content = tk.Frame(root, bg="white", padx=18, pady=10)
-    content.pack(padx=18, pady=12, fill="both", expand=True)
+    width = int(root.winfo_fpixels("3.85i"))
+    root.minsize(width, 1)
+    root.resizable(False, False)
+    main_panel = tk.Frame(root, bg="white", padx=22, pady=16)
+    main_panel.pack(fill="x")
+    headline = tk.Label(main_panel, bg="white", fg="#142c43", anchor="w",
+                        text="กำลังตรวจสถานะ…", font=("Leelawadee UI", 17, "bold"))
+    headline.pack(fill="x")
+    account = tk.Label(main_panel, bg="white", fg="#142c43", anchor="w",
+                       text="MT5    —", font=("Leelawadee UI", 12, "bold"))
+    account.pack(fill="x", pady=(6, 2))
+    hint = tk.Label(main_panel, bg="white", fg="#485d70", anchor="w", justify="left",
+                    wraplength=width - 54)
+    hint.pack(fill="x")
+    footer = tk.Frame(root, bg="#f1f5fa", padx=18, pady=7)
+    footer.pack(fill="x")
+    note = tk.Label(footer, bg="#f1f5fa", fg="#53687a", font=("Leelawadee UI", 10))
+    note.pack(side="left")
+    details = tk.Frame(root, bg="#f1f5fa")
+
+    def toggle_details():
+        if details.winfo_manager():
+            details.pack_forget()
+            toggle.configure(text="รายละเอียด  ▾")
+        else:
+            details.pack(fill="x")
+            toggle.configure(text="ซ่อนรายละเอียด  ▴")
+
+    toggle = tk.Button(footer, text="รายละเอียด  ▾", command=toggle_details, relief="flat",
+                       bg="#f1f5fa", fg="#105e94", cursor="hand2", font=("Leelawadee UI", 11, "bold"))
+    toggle.pack(side="right")
+    content = tk.Frame(details, bg="white", padx=12, pady=6)
+    content.pack(padx=14, fill="x")
     fields = {}
-    for i, key in enumerate(("บอท", "ตัวรับในเครื่อง", "บัญชีที่ตั้งไว้", "บัญชีใน MT5", "เวลา Windows", "TEST ล่าสุด", "ผลส่งเดโมล่าสุด", "Pending ล่าสุด")):
+    for i, key in enumerate(("ตัวรับในเครื่อง", "บัญชีที่ตั้งไว้", "เวลา Windows", "TEST ล่าสุด",
+                             "ผลส่งเดโมล่าสุด", "Pending ล่าสุด")):
         caption = "บัญชีอ้างอิง" if key == "บัญชีที่ตั้งไว้" else key
-        tk.Label(content, text=caption, bg="white", fg="#38485b").grid(row=i, column=0, sticky="w", pady=6)
-        label = tk.Label(content, text="กำลังตรวจ…", bg="white", anchor="w", wraplength=510, justify="left")
-        label.grid(row=i, column=1, sticky="w", padx=18)
+        tk.Label(content, text=caption, bg="white", fg="#38485b").grid(row=i, column=0, sticky="nw", pady=2)
+        label = tk.Label(content, text="กำลังตรวจ…", bg="white", anchor="w", justify="left",
+                         wraplength=int(width * 0.58))
+        label.grid(row=i, column=1, sticky="w", padx=(10, 0), pady=2)
         fields[key] = label
-    tk.Label(root, text="เปิด TradingView ในเบราว์เซอร์ที่ใช้ประจำ แล้วล็อกอินและตรวจสิทธิ์ Webhook กับ 2FA\n"
-             "เทียบรหัสและเวลาของ TEST ใหม่กับ Alert Log ทุกครั้ง • ประวัติเดิมไม่ยืนยันการเชื่อมต่อปัจจุบัน",
-             bg="#f3f6fa", fg="#33495e", justify="left").pack(anchor="w", padx=20)
-    tools = tk.Frame(root, bg="#f3f6fa")
-    tools.pack(fill="x", padx=16, pady=12)
-    note = tk.Label(root, bg="#142c43", fg="white", anchor="w", padx=18, pady=9, wraplength=690)
-    note.pack(fill="x")
+    tools = tk.Frame(details, bg="#f1f5fa")
+    tools.pack(fill="x", padx=10, pady=5)
     pool = ThreadPoolExecutor(2)
     tasks = {}
     report = {}
+    snapshot = None
     last_clock = -60
 
     def put(k, status):
         report[k] = status
-        fields[k].configure(text="●  " + status[1], fg=COLORS[status[0]])
+        if k in fields:
+            fields[k].configure(text=status[1], fg=COLORS[status[0]])
+
+    def render():
+        if snapshot is None:
+            return
+        title, color, instruction = summary(snapshot, report.get("เวลา Windows"))
+        headline.configure(text="●  " + title, fg=COLORS[color])
+        account.configure(text="MT5    " + snapshot.terminal.account,
+                          fg=COLORS[2] if snapshot.terminal.real else "#142c43")
+        hint.configure(text=instruction, fg=COLORS[2] if color == 2 else "#485d70")
 
     def refresh():
         nonlocal last_clock
@@ -234,6 +313,7 @@ def main():
             last_clock = time.monotonic()
 
     def poll():
+        nonlocal snapshot
         for task, future in list(tasks.items()):
             if not future.done():
                 continue
@@ -241,9 +321,10 @@ def main():
             try:
                 result = future.result()
                 if task == "state":
-                    for k, status in result.items():
+                    snapshot = result
+                    for k, status in result.rows.items():
                         put(k, status)
-                    note.configure(text="ตรวจล่าสุด " + time.strftime("%H:%M:%S") + "   •   ตรวจซ้ำอัตโนมัติทุก 5 วินาที")
+                    note.configure(text="ตรวจล่าสุด " + time.strftime("%H:%M:%S"))
                 elif task == "clock":
                     put("เวลา Windows", result)
                 else:
@@ -251,9 +332,17 @@ def main():
                     messagebox.showinfo("ผลซ้อมฟอร์ม", "\n".join(lines) + ("\nผ่านครบ • ไม่ได้ส่งคำสั่ง" if result.returncode == 0
                         else "\nซ้อมไม่ครบ • ตรวจเวลา บัญชีเดโม ราคา และประวัติ MT5 แล้วลองใหม่"))
             except Exception:
-                for k in fields:
-                    if (task == "clock") == (k == "เวลา Windows"):
-                        put(k, (2, "ตรวจไม่ได้ • ลองใหม่"))
+                if task == "state":
+                    snapshot = Snapshot("unknown", TerminalStatus(), {})
+                    note.configure(text="ตรวจสถานะไม่สำเร็จ")
+                    for k in ("บอท", *fields):
+                        if k != "เวลา Windows":
+                            put(k, (2, "ตรวจไม่ได้ • ลองใหม่"))
+                elif task == "clock":
+                    put("เวลา Windows", (2, "ตรวจเวลาไม่ได้ กดรายละเอียดแล้วตรวจใหม่"))
+                else:
+                    messagebox.showerror("ผลซ้อมฟอร์ม", "ตรวจผลซ้อมไม่ได้ กรุณาตรวจ MT5")
+            render()
         root.after(250, poll)
 
     def cycle():
@@ -295,7 +384,7 @@ def main():
     for i, (name, command) in enumerate([("ตรวจใหม่", retry), ("ตั้งเวลา Windows", lambda: os.startfile("ms-settings:dateandtime")),
             ("เปิด TradingView", chart), ("ผูกเดโม", bind), ("ซ้อม 4 ฟอร์ม", rehearse), ("คัดลอกรายงาน", copy)]):
         tk.Button(tools, text=name, command=command, bg="#e1eaf3", fg="#153953", relief="flat",
-                  padx=10, pady=6).grid(row=i // 3, column=i % 3,
+                  padx=3, pady=2).grid(row=i // 3, column=i % 3,
                                         padx=4, pady=3, sticky="ew")
         tools.columnconfigure(i % 3, weight=1)
     cycle()
