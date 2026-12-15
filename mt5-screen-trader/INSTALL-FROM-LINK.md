@@ -1,5 +1,7 @@
 # ติดตั้งจากลิงก์ GitHub ด้วย Codex หรือ Claude Code
 
+> **ติดตั้งบน Mac** ใช้ [คู่มือ macOS 7 ขั้น](../macos/README.md) และ `Setup Bot.command` ที่รากโปรเจกต์ ขั้นตอน PowerShell และไอคอน Windows ด้านล่างใช้เฉพาะ Windows
+
 บน Windows x64 เครื่องที่จะเปิด MT5 ให้เปิด Codex หรือ Claude Code ที่รัน PowerShell บนเครื่องได้ วาง **ลิงก์หน้า repository ของระบบนี้** แล้วพิมพ์เพียง
 
 > ติดตั้งด้วย Computer Use ใช้ Webhook ของเครื่องใน TradingView ทดสอบ TEST และส่ง BUY, SELL, Buy Stop, Sell Stop ในเดโม Castle Market เท่านั้น ปิดและยกเลิกไม้ทดสอบให้ครบ แล้วส่งมอบในสถานะหยุด

@@ -229,11 +229,17 @@ def main():
             print(received, "observed", row["event_json"])
     else:
         from waitress import serve
-        serve(application(STATE), host="127.0.0.1", port=PORT,
-              trusted_proxy="127.0.0.1", trusted_proxy_count=1,
-              trusted_proxy_headers={"x-forwarded-for", "x-forwarded-proto"},
-              max_request_body_size=8192, max_request_header_size=16384,
-              channel_timeout=15, threads=4, expose_tracebacks=False)
+        serve(application(STATE), **server_options())
+
+
+def server_options():
+    return dict(
+        host="127.0.0.1", port=PORT,
+        trusted_proxy="127.0.0.1", trusted_proxy_count=1,
+        trusted_proxy_headers={"x-forwarded-for", "x-forwarded-proto"},
+        max_request_body_size=8192, max_request_header_size=16384,
+        channel_timeout=15, threads=4, expose_tracebacks=False,
+    )
 
 
 if __name__ == "__main__":

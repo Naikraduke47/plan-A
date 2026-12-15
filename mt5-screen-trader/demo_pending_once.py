@@ -4,6 +4,7 @@ from contextlib import closing
 from datetime import datetime
 from decimal import Decimal
 import json
+import os
 import time
 from urllib.request import build_opener, ProxyHandler
 
@@ -113,6 +114,9 @@ def run(side):
     clock.verify()
     broker = DemoTerminal()
     ensure(broker.account().trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO, "demo only")
+    if os.environ.get("NONG_ZUUS_MAC") == "1":
+        from demo_trade import ready
+        ready(broker)
     ensure(mt5.positions_get() == mt5.orders_get() == (), "account must be flat")
     stop = STATE / "mt5-worker.stop"
     ensure(stop.exists() and stopped_session(STATE), "stop bot first")
@@ -155,8 +159,14 @@ def run(side):
                         source=item["tag"], received=cancel_row["received_utc"], now=time.time())
         ensure(result.action == "cancel" and result.ticket == ticket, "cannot cancel")
         print("CANCEL receipt", cancel_row["id"], "confirmed. Open MT5 ticket for deletion", ticket, flush=True)
+        if os.environ.get("NONG_ZUUS_MAC") == "1":
+            from demo_trade import open_pending
+            open_pending(broker, ticket, item["tag"], req, stopped)
         delete_selected(broker, ticket, item["tag"], req, expiry, stopped)
         verify_cancel(broker, db, item, ticket, req, expiry)
+        if os.environ.get("NONG_ZUUS_MAC") == "1":
+            from demo_trade import dismiss_cancel
+            dismiss_cancel(broker, ticket)
 
 
 if __name__ == "__main__":

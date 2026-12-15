@@ -6,7 +6,15 @@ Alert ของอินดิเคเตอร์ PlanB ใช้ **Any alert(
 
 1. ใน **Alerts** เลือกแก้ไขรายการที่ผูกกับอินดิเคเตอร์ PlanB บนกราฟ **PEPPERSTONE:XAUUSD, 3m** ชื่อรายการขึ้นอยู่กับผู้สร้าง Alert
 2. ใน **Notifications** เปิด **Webhook URL** วาง URL ส่วนตัวเดียวกับที่ใช้ทดสอบ TEST แล้วกด **Apply** และ **Save** ใช้ข้อความเดิมของอินดิเคเตอร์
-3. เมื่อเกิดเหตุการณ์ใหม่ ดูสถานะการส่งในแท็บ **Log** แล้วเปิด PowerShell ในโฟลเดอร์โปรเจกต์เพื่อตรวจรายการที่ตัวรับบันทึก
+3. เมื่อเกิดเหตุการณ์ใหม่ ดูสถานะการส่งในแท็บ **Log** แล้วตรวจรายการที่ตัวรับบันทึกด้วยคำสั่งของระบบที่ใช้
+
+**Mac** เปิด Terminal ที่โฟลเดอร์หลักซึ่งมี `Setup Bot.command` หลังติดตั้งและเปิด **รับเพื่อบันทึก** ตาม [คู่มือ Mac](../macos/README.md) แล้วเรียกตัวอ่านผ่าน Wine
+
+~~~sh
+.venv/mac/bin/python -B -c 'import subprocess, macos.runtime as rt; subprocess.run(rt.command("-m", "receiver", "planb-status"), env=rt.wine_env(), check=True)'
+~~~
+
+**Windows** เปิด PowerShell ในโฟลเดอร์ `mt5-screen-trader`
 
 ~~~powershell
 py -3 -B receiver.py planb-status

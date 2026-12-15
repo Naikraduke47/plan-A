@@ -165,7 +165,7 @@ def run(state, mode, max_adverse_points=None):
             mt5.shutdown()
 
 
-def run_desktop(state, session):
+def run_desktop(state, session, *, confirm=None):
     from activity import update_book
     from demo_target import use_desktop_target
     from mt5_screen import DemoTerminal, OrderForm, mt5
@@ -202,7 +202,7 @@ def run_desktop(state, session):
                     journal.desktop_update(session, started, "confirming", details)
 
                 waiting()
-                if stop.exists() or not confirm_live(target, stop, waiting):
+                if stop.exists() or not (confirm or confirm_live)(target, stop, waiting):
                     details["reason"] = "live confirmation canceled"
                     return
                 broker.account()
