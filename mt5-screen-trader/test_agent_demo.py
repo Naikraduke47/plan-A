@@ -23,6 +23,7 @@ class AgentOrders(unittest.TestCase):
         self.journal.accept(Probe(self.key, time.time()), "capture")
         self.target = DemoTarget(123, state / "terminal64.exe")
         self.pick = self.enterContext(patch.object(agent,"use_desktop_target",return_value=self.target))
+        self.enterContext(patch.dict("os.environ", NONG_ZUUS_MAC="0"))
         self.market = self.enterContext(patch.object(agent, "run_round", return_value=0))
         self.pending = self.enterContext(patch.object(agent, "pending_round"))
         self.broker = self.enterContext(patch.object(agent, "DemoTerminal")).return_value

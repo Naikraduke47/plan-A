@@ -4,8 +4,12 @@ from dataclasses import replace
 from datetime import datetime, timezone
 import json
 import time
+import os
 
-from pywinauto.controls.win32_controls import ComboBoxWrapper
+if os.environ.get("NONG_ZUUS_MAC") == "1":
+    from wine_controls import ComboBoxWrapper
+else:
+    from pywinauto.controls.win32_controls import ComboBoxWrapper
 import win32con
 import win32gui
 

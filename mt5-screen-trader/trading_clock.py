@@ -13,6 +13,12 @@ class ClockError(RuntimeError):
 
 def reference_offset():
     """Read one NTP offset without changing the Windows clock or its settings."""
+    if os.environ.get("NONG_ZUUS_MAC") == "1":
+        from wine_clock import sample
+        try:
+            return sample()
+        except (OSError, ValueError) as exc:
+            raise ClockError("Clock check unavailable: time.apple.com") from exc
     tool = Path(os.environ["SystemRoot"]) / "System32" / "w32tm.exe"
     try:
         result = subprocess.run(
