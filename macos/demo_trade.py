@@ -1,4 +1,4 @@
-"""Supervised Wine adapter only for the four agent_demo rounds. Never used by the bot."""
+"""Supervised Wine adapter for agent_demo installation and full tests only."""
 import re
 import time
 
@@ -97,7 +97,7 @@ def matches_close(caption, ticket, side, lots):
 def close_demo(broker, signal, position, interrupted):
     demo_only(broker)
     ensure(signal.signal_id.startswith("planb@") and signal.symbol == "GOLD"
-           and (signal.side, dec(signal.lots)) in (("BUY", dec(".02")), ("SELL", dec(".01"))),
+           and (signal.side, dec(signal.lots)) in (("BUY", dec(".01")), ("BUY", dec(".02")), ("SELL", dec(".01"))),
            "not an acceptance market trade")
     def check():
         demo_only(broker)

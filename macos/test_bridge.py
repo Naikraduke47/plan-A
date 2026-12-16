@@ -77,6 +77,23 @@ class SessionTests(unittest.TestCase):
 
 
 class DemoCleanupTests(unittest.TestCase):
+    def test_installation_close_only_accepts_expected_volume_on_demo(self):
+        import demo_trade as trade
+        account = SimpleNamespace(account_type="demo", symbol="GOLD", server="CastleMarket-Server")
+        broker = Mock()
+        broker.account.return_value.trade_mode = trade.mt5.ACCOUNT_TRADE_MODE_DEMO
+        signal = SimpleNamespace(signal_id="planb@test", symbol="GOLD", side="BUY", lots="0.01")
+        with patch.object(trade, "local_target", return_value=account), \
+                patch.object(trade, "open_row", side_effect=InterruptedError) as open_row, \
+                patch.object(trade, "send") as click:
+            with self.assertRaises(InterruptedError):
+                trade.close_demo(broker, signal, SimpleNamespace(ticket=123), lambda: False)
+            signal.lots = "0.03"
+            with self.assertRaisesRegex(ValueError, "not an acceptance"):
+                trade.close_demo(broker, signal, SimpleNamespace(ticket=123), lambda: False)
+            open_row.assert_called_once()
+            click.assert_not_called()
+
     def test_matching_close_label_required(self):
         from demo_trade import matches_close
         label = "Close #123 buy 0.02 GOLD by Market"

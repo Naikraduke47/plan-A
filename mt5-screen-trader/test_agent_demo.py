@@ -31,10 +31,35 @@ class AgentOrders(unittest.TestCase):
         self.positions = self.enterContext(patch.object(agent.mt5, "positions_get", return_value=()))
         self.enterContext(patch.object(agent.mt5, "orders_get", return_value=()))
         self.enterContext(patch.object(agent.mt5, "shutdown"))
-        self.enterContext(patch("builtins.print"))
+        self.output = self.enterContext(patch("builtins.print"))
+
+    def test_installation_one_market_with_exit_and_no_pending(self):
+        agent.run(self.key)
+        self.market.assert_called_once()
+        args = self.market.call_args.args[0]
+        self.assertEqual((args.mode, args.side, str(args.lots)), ("demo", "BUY", "0.01"))
+        self.assertIs(self.market.call_args.kwargs["verify_exit"], agent.verify_exit)
+        self.pending.assert_not_called()
+        self.output.assert_called_with("PASS 1/1: BUY 0.01 closed, positions=0 orders=0", flush=True)
+
+    def test_installation_cannot_reuse_test_even_after_interruption(self):
+        self.market.return_value = 2
+        with self.assertRaisesRegex(ValueError, "not verified"):
+            agent.run(self.key)
+        for full in (False, True):
+            with self.assertRaisesRegex(ValueError, "already used"):
+                agent.run(self.key, full=full)
+        self.market.assert_called_once()
+        self.pending.assert_not_called()
+
+    def test_no_pass_with_remaining_exposure(self):
+        self.positions.return_value = (Obj(),)
+        with self.assertRaisesRegex(ValueError, "review demo account"):
+            agent.run(self.key)
+        self.assertFalse(any("PASS" in c.args[0] for c in self.output.call_args_list))
 
     def test_all_four_in_order_and_explicit_lots(self):
-        agent.run(self.key)
+        agent.run(self.key, full=True)
         self.assertEqual([(call.args[0].side, str(call.args[0].lots)) for call in self.market.call_args_list],
                          [("BUY","0.02"),("SELL","0.01")])
         self.assertTrue(all(call.kwargs["verify_exit"] == agent.verify_exit for call in self.market.call_args_list))
@@ -56,13 +81,14 @@ class AgentOrders(unittest.TestCase):
     def test_stop_or_unconfirmed_result_prevents_next_test(self):
         self.market.return_value = 1
         with self.assertRaises(ValueError):
-            agent.run(self.key)
+            agent.run(self.key, full=True)
         self.market.assert_called_once()
-        self.market.reset_mock()
-        self.market.return_value = 0
+        self.pending.assert_not_called()
+
+    def test_stop_during_round_prevents_next_test(self):
         self.market.side_effect = lambda *a, **kw: (self.state/"mt5-worker.stop").unlink() or 0
         with self.assertRaises(ValueError):
-            agent.run(self.key)
+            agent.run(self.key, full=True)
         self.market.assert_called_once()
         self.pending.assert_not_called()
 
