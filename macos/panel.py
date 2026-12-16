@@ -1,5 +1,8 @@
 """NONG ZUUS for macOS. Opening the panel never starts a listener or the worker."""
 import fcntl
+from pathlib import Path
+import updates
+from install import SUPPORT
 import json
 import os
 import subprocess
@@ -11,7 +14,7 @@ from PySide6.QtCore import Qt, QProcess, QProcessEnvironment, QTimer, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
-                               QMessageBox, QPushButton, QVBoxLayout, QWidget)
+                               QMessageBox, QCheckBox, QTabWidget, QPushButton, QVBoxLayout, QWidget)
 from runtime import ENV, ROOT, command, wine_env
 import tunnel
 
@@ -44,14 +47,20 @@ def end_process(proc):
 
 class Panel(QWidget):
     verified = Signal(object, str, str)
+    update_ready = Signal(str, object)
+    downloaded = Signal(object)
+
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("NONG ZUUS")
-        self.setMinimumWidth(490)
+        self.setWindowTitle(f"NONG ZUUS   •   {updates.VERSION}")
+        self.setMinimumWidth(580)
         self.setStyleSheet("""
             QWidget { background:#f5f7fa; color:#213750; font-size:15px; }
-            QPushButton { padding:9px 14px; background:white; border:1px solid #d4dde6; border-radius:8px; }
+            QTabWidget::pane { border:1px solid #d4dde6; border-radius:9px; }
+            QTabBar::tab { border:none; background:transparent; padding:8px 18px; color:#526375; }
+            QTabBar::tab:selected { color:#106853; border-bottom:2px solid #106853; font-weight:600; }
+            QPushButton { padding:8px 10px; background:white; border:1px solid #d4dde6; border-radius:8px; }
             QPushButton:hover { border-color:#117960; }
             QPushButton:disabled { color:#8896a4; background:#e7edf2; border-color:#e7edf2; }
             QPushButton#start:enabled { background:#106853; color:white; }
@@ -59,7 +68,7 @@ class Panel(QWidget):
         """)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 22, 24, 22)
-        layout.setSpacing(12)
+        layout.setSpacing(9)
         layout.addWidget(label("NONG ZUUS.     /     GOLD", "font-weight:700; color:#14715c;"))
         self.head = label("กำลังตรวจเครื่อง…", "font-weight:700; font-size:27px;")
         self.account = label()
@@ -68,9 +77,18 @@ class Panel(QWidget):
         self.results = label()
         for row in (self.head, self.account, self.note, self.info, self.results):
             layout.addWidget(row)
-        layout.addStretch()
+        self.tabs = QTabWidget()
+        layout.addWidget(self.tabs)
 
-        def buttons(*items):
+        def tab(name):
+            page = QWidget()
+            self.tabs.addTab(page, name)
+            box = QVBoxLayout(page)
+            box.setContentsMargins(14, 12, 14, 12)
+            box.setSpacing(8)
+            return box
+
+        def buttons(box, *items):
             row = QHBoxLayout()
             for name, caption, callback in items:
                 button = QPushButton(caption)
@@ -79,18 +97,52 @@ class Panel(QWidget):
                 button.setEnabled(False)
                 row.addWidget(button)
                 setattr(self, name, button)
-            layout.addLayout(row)
+            box.addLayout(row)
 
-        buttons(("bind", "ผูกเดโม", self.bind_demo), ("preview", "ซ้อม 4 ฟอร์ม", self.rehearse),
+        account = tab("บัญชี MT5")
+        account.addWidget(label("ครั้งแรกให้ผูกเดโม • ก่อนเปลี่ยนบัญชีให้หยุดบอท ตรวจไม้เดิม แล้วสลับใน MT5 ตัวเดิมและเปิด GOLD"))
+        buttons(account, ("bind", "ผูกเดโม", self.bind_demo), ("preview", "ซ้อม 4 ฟอร์ม", self.rehearse),
                 ("mt5", "เปิด MT5", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile("/Applications/MetaTrader 5.app"))))
-        buttons(("token", "ตั้งค่า ngrok", self.set_token), ("record", "รับเพื่อบันทึก", lambda: self.connect(False)),
-                ("copy", "คัดลอก Webhook", lambda: self.send("copy")))
-        buttons(("start", "เริ่มทำงาน", lambda: self.connect(True)), ("stop", "หยุดทำงาน", self.halt))
-        buttons(("history", "ประวัติและขอความช่วยเหลือ", self.show_history),
+        self.manage = QCheckBox("ใช้ CANCEL และ BREAKEVEN เฉพาะการเริ่มครั้งถัดไป")
+        self.manage.toggled.connect(self.render)
+        account.addWidget(self.manage)
+        self.api = label("ตรวจสอบบัญชี MT5 เพื่อดูสิทธิ์จัดการผ่าน API")
+        account.addWidget(self.api)
+        account.addStretch()
+
+        tv = tab("TradingView")
+        buttons(tv, ("chrome", "เปิดใน Chrome", self.open_chart), ("token", "ตั้งค่า ngrok", self.set_token),
+                ("record", "รับเพื่อบันทึก", lambda: self.begin_session(False)))
+        buttons(tv, ("copy", "คัดลอก Webhook", lambda: self.send("copy")),
+                ("message", "คัดลอกข้อความ TEST", self.copy_test), ("probe", "ตรวจผล TEST", self.check_test))
+        self.proof = label()
+        tv.addWidget(self.proof)
+        buttons(tv, ("end_test", "ปิดตัวรับทดสอบ", self.halt))
+        tv.addStretch()
+
+        version = tab("อัปเดต")
+        version.addWidget(label(f"NONG ZUUS สำหรับ Mac   •   รุ่นที่ติดตั้ง {updates.VERSION}", "font-weight:600;"))
+        self.release_status = label("กำลังตรวจ GitHub Releases…")
+        version.addWidget(self.release_status)
+        buttons(version, ("check", "ตรวจรุ่นใหม่", self.check_updates),
+                ("download", "ดาวน์โหลด", self.download_update),
+                ("releases", "GitHub Releases", lambda: QDesktopServices.openUrl(QUrl(updates.PAGE))))
+        version.addWidget(label("ตรวจเฉพาะรุ่นเผยแพร่สำหรับ Mac • โค้ดใน main อาจใหม่กว่า Release", "font-size:13px;"))
+        version.addStretch()
+        self.available_release = None
+        self.updating = False
+        self.update_ready.connect(self.update_result)
+        self.downloaded.connect(self.download_result)
+        self.test_id = self.api_identity = ""
+        self.api_ready = None
+        self.next_manage = False
+        self.request_identity = ""
+        buttons(layout, ("start", "เริ่มทำงาน", lambda: self.begin_session(True)), ("stop", "หยุดทำงาน", self.halt))
+        buttons(layout, ("history", "ประวัติและขอความช่วยเหลือ", self.show_history),
                 ("guide", "คู่มือ", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(ROOT / "macos/README.md")))))
         layout.addWidget(label("การหยุดบอทจะไม่ปิดไม้เดิมหรือยกเลิก Pending ตรวจแท็บ Trade ใน MT5 เสมอ",
                                "font-size:13px; color:#536779;"))
-        self.resize(535, 550)
+        self.resize(618, 650)
         self.proc = self.agent = self.awake = None
         self.state = {}
         self.verified.connect(self.link)
@@ -99,9 +151,76 @@ class Panel(QWidget):
         self.timer.start(1000)
         self.spawn()
 
+    def open_chart(self):
+        if subprocess.run(["/usr/bin/open", "-b", "com.google.Chrome",
+                           "https://www.tradingview.com/chart/"]).returncode:
+            self.note.setText("เปิด Google Chrome ไม่ได้ กรุณาตรวจการติดตั้ง")
+
+    def copy_test(self):
+        if self.phase == "record" and self.test_id:
+            data = {"event": "TEST", "signal_id": self.test_id, "sent_at": "{{timenow}}"}
+            QApplication.clipboard().setText(json.dumps(data, separators=(",", ":")))
+            self.note.setText("วางใน Message ของ Price Alert แบบ Once only แล้วตรวจผล TEST")
+
+    def check_test(self):
+        if self.phase == "record":
+            self.send("status")
+
+    def check_updates(self):
+        if self.updating:
+            return
+        self.updating = True
+        self.release_status.setText("กำลังตรวจ GitHub Releases…")
+        self.render()
+        def run():
+            self.update_ready.emit(*updates.check())
+        threading.Thread(target=run, daemon=True).start()
+
+    def update_result(self, message, release):
+        self.updating = False
+        self.available_release = release
+        self.release_status.setText(message)
+        if release:
+            self.tabs.setTabText(2, f"อัปเดต • {release.version}")
+        else:
+            self.tabs.setTabText(2, "อัปเดต")
+        self.render()
+
+    def download_update(self):
+        if not self.available_release or self.updating or self.phase != "idle" or self.state.get("health") != "offline":
+            return
+        asset = self.available_release
+        self.updating = True
+        self.release_status.setText("กำลังตรวจขนาด SHA-256 และลายเซ็นของตัวติดตั้ง…")
+        self.render()
+        def run():
+            try:
+                path = updates.download(asset, Path.home() / "Downloads" / "NONG ZUUS" / asset.version)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                path = None
+            self.downloaded.emit(path)
+        threading.Thread(target=run, daemon=True).start()
+
+    def download_result(self, path):
+        self.updating = False
+        self.render()
+        if not path:
+            self.release_status.setText("ดาวน์โหลดหรือตรวจสอบไฟล์ไม่ผ่าน ไม่ได้เปิดตัวติดตั้ง")
+            return
+        self.release_status.setText("ตรวจไฟล์แล้ว • บันทึกใน Downloads/NONG ZUUS")
+        if self.phase == "idle" and self.state.get("health") == "offline" and question(
+                self, "อัปเดต NONG ZUUS", f"ออกจากแอปแล้วเปิดดิสก์ติดตั้งรุ่น {self.available_release.version} หรือไม่?"):
+            if self.phase == "idle" and self.state.get("health") == "offline":
+                if QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+                    self.close()
+
     def spawn(self):
         self.phase = "idle"
         self.intent = self.challenge = self.address = ""
+        self.test_id = self.api_identity = ""
+        self.api_ready = None
+        self.next_manage = False
+        self.manage.setChecked(False)
         self.waiting = False
         self.state = {}
         self.last = time.time()
@@ -162,6 +281,12 @@ class Panel(QWidget):
             result = msg["result"]
             if action == "status":
                 self.state = result
+                if self.api_identity != result["identity"] or result["issue"]:
+                    self.api_identity, self.api_ready = "", None
+                    self.manage.setChecked(False)
+                if self.phase in ("arming", "trading") and self.intent != result["identity"]:
+                    self.problem("บัญชีเปลี่ยน ตรวจ MT5 ก่อนเริ่มรอบใหม่")
+                    continue
                 if self.phase in ("arming", "trading"):
                     if not result["active"]:
                         self.problem(result["failure"] or "หยุดแล้ว กรุณาตรวจสถานะใน MT5")
@@ -171,6 +296,12 @@ class Panel(QWidget):
                     if result["challenge"] and result["challenge"] != self.challenge:
                         self.challenge = result["challenge"]
                         QTimer.singleShot(0, self.confirm_real)
+            elif action == "account":
+                self.phase = "idle"
+                self.api_identity = self.request_identity
+                self.api_ready = result
+                self.note.setText("ตรวจบัญชีแล้ว • " + self.state["account"])
+                self.tick()
             elif action in ("preview", "bind"):
                 self.phase = "idle"
                 self.note.setText(result if action == "preview" else "ผูกบัญชีเดโมแล้ว")
@@ -185,8 +316,9 @@ class Panel(QWidget):
                 threading.Thread(target=check, daemon=True).start()
             elif action == "link":
                 if self.intent:
-                    self.send("start", identity=self.intent)
+                    self.send("start", identity=self.intent, manage=self.next_manage)
                 else:
+                    self.test_id = result
                     self.phase = "record"
                     self.note.setText("ตรวจ HTTPS ผ่านแล้ว คัดลอก Webhook ไปยัง TradingView เพื่อส่ง TEST")
             elif action == "start":
@@ -204,7 +336,27 @@ class Panel(QWidget):
         self.guide.setEnabled(True)
         self.history.setEnabled(bool(s))
         self.token.setEnabled(idle)
-        self.bind.setEnabled(idle and not s["bound"])
+        self.bind.setEnabled(bool(idle))
+        self.bind.setText("ตรวจสอบบัญชี MT5" if s.get("bound") else "ผูกเดโม")
+        self.manage.setEnabled(bool(idle and not s["issue"] and self.api_ready
+                                     and self.api_identity == s["identity"]))
+        self.api.setText("สิทธิ์ MT5 API พร้อมสำหรับบัญชีนี้" if self.api_ready else
+                         "MT5 API ไม่อนุญาตให้จัดการอัตโนมัติ • แอปไม่ได้เปลี่ยนสิทธิ์" if self.api_ready is False
+                         else "กดตรวจสอบบัญชี MT5 เพื่อดูสิทธิ์จัดการผ่าน API")
+        self.chrome.setEnabled(True)
+        self.check.setEnabled(not self.updating)
+        self.download.setEnabled(bool(idle and not self.updating and self.available_release))
+        self.releases.setEnabled(True)
+        recording = self.phase == "record" and bool(self.test_id)
+        self.message.setEnabled(recording)
+        self.probe.setEnabled(recording)
+        self.end_test.setEnabled(self.phase == "record")
+        if recording:
+            stamp = s.get("test") if self.test_id == s.get("test_id") else ""
+            self.proof.setText((f"รับ TEST รอบนี้แล้ว {stamp} • ตรวจ Alert Log และปิดตัวรับ" if stamp
+                                else "รอ TEST รอบนี้ • ตรวจ URL และ Message ใน Alert Log") + "\n" + self.test_id)
+        else:
+            self.proof.setText("กดรับเพื่อบันทึก แล้วคัดลอก URL และข้อความแยกกัน • ไม่ส่งออเดอร์")
         self.preview.setEnabled(idle and not s["issue"] and not s["real"])
         self.record.setEnabled(idle)
         self.copy.setEnabled(self.phase == "record")
@@ -212,7 +364,7 @@ class Panel(QWidget):
                                    and s["clock"] and s["clock"][0] == 1))
         self.stop.setEnabled(self.phase in ("linking", "record", "arming", "trading"))
         headings = {"linking":"กำลังตรวจ HTTPS…", "record":"บันทึกอย่างเดียว", "arming":"ตรวจบัญชีก่อนเริ่ม",
-                    "binding":"กำลังผูกบัญชีเดโม…", "preview":"กำลังซ้อม ไม่ส่งคำสั่ง", "stopping":"กำลังหยุด…",
+                    "binding":"กำลังตรวจบัญชี MT5…" if s.get("bound") else "กำลังผูกบัญชีเดโม…", "preview":"กำลังซ้อม ไม่ส่งคำสั่ง", "stopping":"กำลังหยุด…",
                     "error":"ตรวจการเชื่อมต่อไม่ได้"}
         self.head.setText(headings.get(self.phase, LABELS.get(s.get("mode"), "กำลังตรวจเครื่อง…")))
         if idle and not self.note.text() and not s["configured"]:
@@ -222,12 +374,25 @@ class Panel(QWidget):
         self.account.setText(s["account"] + "    /    CastleMarket-Server\n" + (s["issue"] or "GOLD   •   Hedging"))
         check = s["clock"][1] if s["clock"] else "กำลังตรวจเวลา…"
         connection = "เชื่อมแล้ว" if self.phase in ("record","trading") else "ปิดอยู่" if s["configured"] else "ยังไม่ได้ตั้งค่า"
-        self.info.setText(f"{check}     •     Webhook {connection}\nTEST ล่าสุด    {s['test'] or 'ยังไม่มีรายการ'}")
+        management = "เปิด" if running and self.next_manage else "เปิดรอบถัดไป" if self.manage.isChecked() else "ปิด"
+        self.info.setText(f"{check}     •     Webhook {connection}\nCANCEL / BREAKEVEN   {management}")
         self.results.setText("\n".join(filter(None, [s["counts"], s["last"], *(s["events"][:1])])))
         if running and s["real"]:
             self.note.setText("บัญชีเงินจริง • ตรวจขนาดล็อตและรายการใน MT5")
 
     def bind_demo(self):
+        if self.state.get("bound"):
+            if self.state["issue"] or not self.state["identity"]:
+                self.note.setText(self.state["issue"] or "ตรวจสอบบัญชีใน MT5")
+                return
+            self.manage.setChecked(False)
+            self.api_ready = None
+            self.note.clear()
+            self.request_identity = self.state["identity"]
+            self.phase = "binding"
+            self.render()
+            self.send("account", identity=self.request_identity)
+            return
         if question(self, "ผูกเดโม", "ผูกบัญชีเดโม Castle Market ที่เปิดใน MT5 สำหรับซ้อมฟอร์มหรือไม่?"):
             self.phase = "binding"
             self.render()
@@ -249,10 +414,15 @@ class Panel(QWidget):
             except Exception:
                 self.note.setText("บันทึกไม่ได้ ตรวจ Authtoken และสิทธิ์ Keychain")
 
-    def connect(self, trade):
-        if self.phase != "idle":
+    def begin_session(self, trade):
+        if self.phase != "idle" or self.state.get("health") != "offline":
+            return
+        if trade and not self.start.isEnabled():
             return
         self.intent = self.state["identity"] if trade else ""
+        self.next_manage = bool(trade and self.manage.isChecked() and self.manage.isEnabled()
+                                and self.api_identity == self.intent)
+        self.manage.setChecked(False)
         if trade and self.state["mode"] == "review" and not question(
                 self, "ตรวจ MT5", "ตรวจประวัติและรายการที่ยังไม่ทราบผลใน MT5 แล้ว ต้องการเริ่มรอบใหม่หรือไม่?"):
             return
@@ -286,7 +456,8 @@ class Panel(QWidget):
         dialog = QMessageBox(QMessageBox.Warning, "ยืนยันบัญชีเงินจริง",
                              f"{self.state['account']}  /  CastleMarket-Server  /  GOLD\n"
                              "บอทจะส่งออเดอร์อัตโนมัติและอาจทำให้สูญเสียเงินได้\n"
-                             "ตรวจล็อตใน Alert ต้องยกเลิก Pending และเลื่อน SL เอง\nยืนยันเฉพาะรอบนี้ภายใน 90 วินาที",
+                             f"จัดการ CANCEL / BREAKEVEN {'เปิด' if self.next_manage else 'ปิด'}\n"
+                             "ตรวจล็อตใน Alert แล้วยืนยันเฉพาะรอบนี้ภายใน 90 วินาที",
                              QMessageBox.Yes | QMessageBox.No, self)
         dialog.setDefaultButton(QMessageBox.No)
         timer = QTimer(dialog)
@@ -373,8 +544,11 @@ def main():
     os.umask(0o077)
     app = QApplication(sys.argv)
     app.setApplicationName("NONG ZUUS")
+    SUPPORT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    global_guard = (SUPPORT / "panel.lock").open("a")
     guard = (ENV / "panel.lock").open("a")
     try:
+        fcntl.flock(global_guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
         fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         QMessageBox.information(None, "NONG ZUUS", "เปิดอยู่แล้ว ดูหน้าต่าง NONG ZUUS ที่ Dock")
@@ -385,7 +559,10 @@ def main():
         QMessageBox.warning(None, "NONG ZUUS", str(exc))
         return
     panel = Panel()
+    if "--settings" in sys.argv:
+        panel.tabs.setCurrentIndex(0)
     panel.show()
+    panel.check_updates()
     app.aboutToQuit.connect(panel.shutdown)
     return app.exec()
 

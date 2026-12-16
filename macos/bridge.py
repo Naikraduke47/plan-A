@@ -1,5 +1,7 @@
 """Private stdin/stdout bridge. Only the shared TradingView WSGI app listens on TCP."""
 from contextlib import redirect_stdout
+from contextlib import closing
+import sqlite3
 import io
 import json
 import os
@@ -23,6 +25,32 @@ URL = STATE / "webhook-url.txt"
 SESSION = STATE / "desktop-session.txt"
 
 
+def check_account(identity):
+    from demo_target import use_desktop_target
+    from mt5_screen import DemoTerminal, mt5
+    with mt5_worker.worker_lock(STATE):
+        try:
+            target = use_desktop_target(for_session=True)
+            if not identity or target.identity != identity:
+                raise ValueError("บัญชีเปลี่ยน กรุณาตรวจบัญชี MT5 อีกครั้ง")
+            broker = DemoTerminal()
+            info = mt5.terminal_info()
+            account = broker.account()
+            return bool(info and info.trade_allowed and not info.tradeapi_disabled and account.trade_expert)
+        finally:
+            mt5.shutdown()
+
+
+def receipt(path, test_id, since):
+    if not test_id or not path.is_file():
+        return ""
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        row = db.execute("""SELECT updated FROM signals WHERE id=? AND mode='capture'
+            AND status='recorded' AND updated>=? AND json_extract(payload,'$.event')='TEST'""",
+                         (test_id, since)).fetchone()
+        return time.strftime("%H:%M:%S", time.localtime(row[0])) if row else ""
+
+
 class Bridge:
     def __init__(self):
         self.serving = self.worker = None
@@ -30,6 +58,9 @@ class Bridge:
         self.last_poll = time.time()
         self.clock = None
         self.failure = ""
+        self.test_id = ""
+        self.since = 0
+        self.managing = False
         STATE.mkdir(parents=True, exist_ok=True)
         with mt5_worker.worker_lock(STATE):
             STOP.touch()
@@ -63,7 +94,7 @@ class Bridge:
     def status(self):
         self.last_poll = time.time()
         s = bot_status.inspect_state(STATE)
-        test = bot_status.latest_test(DB)
+        test = receipt(DB, self.test_id, self.since) if self.serving and not self.worker else ""
         active = bool(self.worker and self.worker.is_alive())
         mode = s.mode if active or s.mode == "review" else "stopped"
         return dict(mode=mode, active=active, account=s.terminal.account, issue=s.terminal.issue,
@@ -71,7 +102,8 @@ class Bridge:
                     bound=s.rows["บัญชีที่ตั้งไว้"][0] == 1, configured=s.configured, clock=self.clock,
                     counts=panel_state.counts(s), last=panel_state.last_order(s),
                     events=[e.line() + "   " + e.result for e in s.events or ()],
-                    test="  ".join(test) if test else "", challenge=self.challenge, failure=self.failure,
+                    test=test, test_id=self.test_id, managing=self.managing and active,
+                    challenge=self.challenge, failure=self.failure,
                     help=panel_state.help_text(s, self.clock, None))
 
     def receive(self):
@@ -96,7 +128,9 @@ class Bridge:
             raise ValueError("Webhook เปลี่ยน กรุณาตรวจ ngrok และ URL เดิมก่อนเริ่ม")
         self.address = public
 
-    def start(self, identity):
+    def start(self, identity, manage=False):
+        if type(manage) is not bool:
+            raise ValueError("invalid management flag")
         if not self.address or self.worker:
             raise ValueError("Webhook not ready")
         self.link(self.address, False)
@@ -104,6 +138,9 @@ class Bridge:
         if (not identity or s.terminal.identity != identity or s.terminal.issue or not s.configured
                 or s.health != "record-only" or not STOP.is_file() or not self.clock or self.clock[0] != 1):
             raise ValueError("ตรวจบัญชี เวลา และ Webhook ก่อนเริ่ม")
+        if manage and not check_account(identity):
+            raise ValueError("MT5 API ไม่อนุญาตให้จัดการคำสั่ง กรุณาตรวจสิทธิ์หรือนำเครื่องหมายถูกออก")
+        self.managing = manage
         sid = secrets.token_hex(16)
         os.environ["NONG_ZUUS_EXPECTED_ACCOUNT"] = identity
         SESSION.write_text(sid, encoding="ascii")
@@ -112,7 +149,7 @@ class Bridge:
 
         def work():
             try:
-                mt5_worker.run_desktop(STATE, sid, confirm=self.confirm)
+                mt5_worker.run_desktop(STATE, sid, confirm=self.confirm, manage=manage)
             except Exception as exc:
                 self.failure = str(exc) if isinstance(exc, (ValueError, RuntimeError)) else "ตรวจสถานะ MT5"
             finally:
@@ -125,6 +162,8 @@ class Bridge:
         action = msg["action"]
         if action == "status":
             return self.status()
+        if action == "account" and not self.serving and not self.worker:
+            return check_account(msg["identity"])
         if action == "bind" and not self.serving:
             return first_run.bind_open_demo()
         if action == "preview" and not self.serving:
@@ -138,11 +177,17 @@ class Bridge:
         if action == "receive":
             self.receive()
         elif action == "link":
-            self.link(msg["public"], msg.get("save") is True)
+            save = msg.get("save") is True
+            self.link(msg["public"], save)
+            if save:
+                self.since = time.time()
+                self.test_id = f"tv-test-{secrets.randbits(96):029d}"
+                return self.test_id
         elif action == "copy" and self.address:
+            self.link(self.address, False)
             return self.address + receiver.route(STATE)
         elif action == "start":
-            self.start(msg["identity"])
+            self.start(msg["identity"], msg.get("manage", False))
         elif action == "approve" and self.challenge and msg.get("challenge") == self.challenge:
             self.approval = self.challenge
         elif action == "stop":

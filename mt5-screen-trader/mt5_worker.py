@@ -165,7 +165,7 @@ def run(state, mode, max_adverse_points=None):
             mt5.shutdown()
 
 
-def run_desktop(state, session, *, confirm=None):
+def run_desktop(state, session, *, confirm=None, manage=None):
     from activity import update_book
     from demo_target import use_desktop_target
     from mt5_screen import DemoTerminal, OrderForm, mt5
@@ -221,7 +221,15 @@ def run_desktop(state, session, *, confirm=None):
                     raise ValueError("Check MT5 history for an unconfirmed submission")
                 journal.mark(signal.signal_id, "uncertain", "filled", evidence)
             mode = "live" if target.account_type == "real" else "demo"
-            manage = os.environ.get("NONG_ZUUS_MANAGE") == "1"
+            # Only the Windows launcher uses the legacy environment switch.
+            if manage is None:
+                manage = os.environ.get("NONG_ZUUS_MAC") != "1" and os.environ.get("NONG_ZUUS_MANAGE") == "1"
+            elif type(manage) is not bool:
+                raise ValueError("invalid management flag")
+            if manage:
+                info = mt5.terminal_info()
+                if not (info and info.trade_allowed and not info.tradeapi_disabled and broker.account().trade_expert):
+                    raise ValueError("MT5 API ไม่พร้อมสำหรับ CANCEL และ BREAKEVEN")
             broker.desktop_book = DesktopBook(mt5, journal, broker, target, manage)
             details["management"] = manage
             started = time.time()
