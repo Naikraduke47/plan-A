@@ -102,6 +102,18 @@ class PlanBReceiverTests(unittest.TestCase):
             self.assertEqual(self.post(bad)[0], "400")
         self.assertEqual(self.receipts(), [])
 
+    def test_referenced_prep_and_management_are_recorded_without_creating_market_orders(self):
+        suffix = "\nRef-ID: entry-42\nSent-At: 2027-01-15T08:00:10Z"
+        with patch("time.time", return_value=1800000010):
+            for event in (PREP, "CANCEL Buy Stop: XAUUSD ราคา 3789.66 ไม่ถูกเบรก → ยกเลิกออเดอร์",
+                          "BREAKEVEN: XAUUSD Reached 1R Move SL to Entry: 3789.66"):
+                self.assertEqual(self.post(event + suffix)[0], "200")
+            self.assertEqual(self.post(PREP + suffix.replace("08:00","07:55"))[0], "400")
+        events = self.receipts()
+        self.assertEqual([e["stage"] for e in events], ["PREP","CANCEL","BREAKEVEN"])
+        self.assertTrue(all(e["ref"] == "entry-42" and e["sent"] == 1800000010 for e in events))
+        self.assertEqual(self.journal.recent(), [])
+
     def test_captures_observed_cancel_format_and_short_fixture(self):
         cancel = "🚫 CANCEL Sell Stop: XAUUSD ราคา 3757.62 ไม่ถูกเบรก → ยกเลิกออเดอร์"
         self.assertEqual(self.post(cancel)[0], "200")

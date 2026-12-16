@@ -151,8 +151,14 @@ class PendingFeed:
                     return
                 self.cursor = row["id"]
                 event = json.loads(row["event_json"])
-                if event["stage"] == "PREP" and row["received_utc"] >= self.started:
+                if row["received_utc"] < self.started:
+                    continue
+                if event["stage"] == "PREP":
                     self.prepare(db, row, event, stopped)
+                elif event["stage"] in ("CANCEL", "BREAKEVEN"):
+                    book = vars(self.broker).get("desktop_book")
+                    if book is not None:
+                        book.handle(db, row, event, self.started, stopped)
 
     def prepare(self, db, row, event, stopped):
         received = row["received_utc"]
@@ -178,6 +184,12 @@ class PendingFeed:
             return
         form, dispatched = None, False
         try:
+            if event.get("ref"):
+                from trade_policy import bindings
+                ensure(event["sent"] >= self.started and int(event["sent"]) // BAR_SECONDS == bar // BAR_SECONDS,
+                       "stale management alert")
+                ensure(all(b.source != event["ref"] for b in bindings(db, self.account_key).values()),
+                       "duplicate management reference")
             lots = number(event["lots"])
             signal = replace(signal, lots=str(lots))
             req = pending_request(self.broker, event, received, lots)
@@ -190,6 +202,8 @@ class PendingFeed:
             form.verify_stop(signal, req["expiration"])
             ensure(pending_request(self.broker, event, received, lots) == req, "pending conditions changed")
             form.verify_stop(signal, req["expiration"])
+            if vars(self.broker).get("desktop_book") is not None:
+                self.broker.desktop_book.check_entry()
             self.broker.account()
             ensure(not stopped(), "worker stopped")
             db.execute("UPDATE desktop_pending SET status='submitting',request=? WHERE tag=?", (json.dumps(req), tag))

@@ -1,4 +1,4 @@
-"""Read PlanB alert() messages as observations. They carry no unique order ID."""
+"""Parse PlanB alerts, including optional timestamped references for management."""
 from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, time as clock_time, timedelta, timezone
@@ -85,6 +85,19 @@ def parse_message(body):
     text = body.strip()
     if text.startswith('"') and text.endswith('"'):
         text = text[1:-1].strip()
+    # Optional link to the original market Signal-ID or the PREP reference.
+    lines = text.splitlines()
+    if any(line.startswith("Ref-ID:") for line in lines):
+        if (len(lines) < 3 or not re.fullmatch(r"Ref-ID: [A-Za-z0-9_.:/+-]{1,160}", lines[-2])
+                or not lines[-1].startswith("Sent-At: ")):
+            raise ValueError("invalid management metadata")
+        stamp = datetime.fromisoformat(lines[-1][9:])
+        event = parse_event("\n".join(lines[:-2]))
+        if stamp.tzinfo is None or event["stage"] not in {"PREP", "CANCEL", "BREAKEVEN"}:
+            raise ValueError("invalid management message")
+        from signals import check_signal_time
+        check_signal_time(stamp.timestamp())
+        return dict(event, ref=lines[-2][8:], sent=stamp.timestamp())
     # A single call may contain both events for one bar. Parse the whole body before storing it.
     blocks = re.split(r"\r?\n(?:[ \t]*\r?\n)+", text)
     events = [parse_event(block) for block in blocks]

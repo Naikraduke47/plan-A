@@ -1,4 +1,5 @@
 # Local installers and offline packages
+/dist/
 /*.zip
 /wheels/
 

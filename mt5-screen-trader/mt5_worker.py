@@ -170,6 +170,7 @@ def run_desktop(state, session):
     from demo_target import use_desktop_target
     from mt5_screen import DemoTerminal, OrderForm, mt5
     from planb_pending import PendingFeed
+    from order_management import DesktopBook
 
     with worker_lock(state), ExitStack() as resources:
         stop = state / "mt5-worker.stop"
@@ -220,6 +221,9 @@ def run_desktop(state, session):
                     raise ValueError("Check MT5 history for an unconfirmed submission")
                 journal.mark(signal.signal_id, "uncertain", "filled", evidence)
             mode = "live" if target.account_type == "real" else "demo"
+            manage = os.environ.get("NONG_ZUUS_MANAGE") == "1"
+            broker.desktop_book = DesktopBook(mt5, journal, broker, target, manage)
+            details["management"] = manage
             started = time.time()
             feed = PendingFeed(journal, broker, started)
             renew_at = 0

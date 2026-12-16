@@ -1,4 +1,5 @@
 """Local interactive approval, never persisted or reused on a subsequent Start."""
+import os
 import time
 
 
@@ -33,11 +34,14 @@ def confirm_live(target, stop, heartbeat):
     tk.Label(root, text="คุณกำลังใช้เงินจริง", bg="#92252a", fg="white",
              anchor="w", padx=22, pady=14, font=("Leelawadee UI", 16, "bold")).pack(fill="x")
     digits = str(target.login)
+    management = ("เปิดการยกเลิก Pending และเลื่อน SL ตาม Alert เฉพาะไม้บอท"
+                  if os.environ.get("NONG_ZUUS_MANAGE") == "1" else "คุณต้องยกเลิกไม้รอราคาและเลื่อน SL ใน MT5 เอง")
     suffix = digits[-4:] if len(digits) > 4 else digits[-2:] if len(digits) > 2 else ""
     tk.Label(root, text=f"บัญชี ••••{suffix}    /    {target.server}    /    {target.symbol}\n\n"
              "บอทจะเปิดออเดอร์อัตโนมัติ คุณอาจสูญเสียเงินได้\n"
              "ตรวจบัญชีและขนาดล็อตที่ตั้งในสัญญาณก่อนยืนยัน\n"
-             "คุณต้องยกเลิกไม้รอราคาและเลื่อน SL ใน MT5 เอง\n\n"
+             "บอทเปิดได้แม้คุณมีไม้มืออยู่แล้ว\n"
+             f"{management}\n\n"
              "ยืนยันเฉพาะรอบนี้ หากไม่ตอบใน 90 วินาทีจะยกเลิก",
              justify="left", bg="white", fg="#142c43", padx=22, pady=16).pack()
     row = tk.Frame(root, bg="white")

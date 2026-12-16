@@ -6,27 +6,9 @@ from pathlib import Path
 import re
 import subprocess
 import time
-from urllib.request import urlopen
-
 from activity import OBSERVATIONS, OUTCOMES
 from bot_status import summary
-
-VERSION = Path(__file__).with_name("VERSION").read_text(encoding="ascii").strip()
-
-
-def check_version():
-    """Explicit read-only check. No credentials, automatic installs or trading data."""
-    url = "https://raw.githubusercontent.com/Naikraduke47/plan-A/main/mt5-screen-trader/VERSION"
-    try:
-        with urlopen(url, timeout=6) as response:
-            latest = response.read(64).decode("ascii").strip()
-            if response.geturl() != url or not re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,5}){2}", latest):
-                raise ValueError
-        if tuple(map(int, latest.split("."))) > tuple(map(int, VERSION.split("."))):
-            return f"มีรุ่น {latest} กรุณาหยุดบอทก่อนให้ Agent อัปเดต"
-        return "ยังไม่พบรุ่นใหม่กว่า"
-    except (OSError, ValueError):
-        return "ตรวจรุ่นไม่ได้ ให้ Agent ตรวจสิทธิ์เข้าถึง GitHub"
+from releases import VERSION, check_version
 
 
 def control(s, clock, starting=False, stopping=False):
@@ -48,10 +30,11 @@ def control(s, clock, starting=False, stopping=False):
     return "Start", "เริ่มทำงาน"
 
 
-def run_control(action, snapshot):
+def run_control(action, snapshot, *, manage=False):
     if action not in ("Start", "Stop"):
         raise ValueError("invalid command")
     env = os.environ.copy()
+    env["NONG_ZUUS_MANAGE"] = "1" if manage and action == "Start" else "0"
     if action == "Start":
         if not snapshot.terminal.identity or not snapshot.stop_token:
             raise ValueError("missing account or stop marker")
@@ -99,7 +82,13 @@ def counts(s):
     if s.mode == "running" and not -2 <= time.time() - stamp < 12:
         return ""
     prefix = "" if s.mode == "running" else datetime.fromtimestamp(stamp).strftime("ณ %d/%m %H:%M\n")
-    return f"{prefix}เปิดอยู่ {positions} ไม้     รอราคา {orders} ไม้"
+    text = f"{prefix}เปิดอยู่ {positions} ไม้     รอราคา {orders} ไม้"
+    owners = details.get("ownership")
+    if owners == "unknown":
+        return text + "\nแยกเจ้าของไม่ได้ • งดเปิดเพิ่ม"
+    if isinstance(owners, (tuple,list)) and len(owners) == 2:
+        return text + f"\nบอท {owners[0]} ไม้     มือ {owners[1]} ไม้"
+    return text
 
 
 def last_order(s):

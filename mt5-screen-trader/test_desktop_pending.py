@@ -98,6 +98,26 @@ class PendingSessionTests(unittest.TestCase):
         self.click.assert_not_called()
         self.assertEqual(self.status(), ["skipped"])
 
+    def test_management_routed_only_after_start_without_clicking(self):
+        self.broker.desktop_book = Mock()
+        for stage in ("CANCEL","BREAKEVEN","FILLED"):
+            planb.record(self.journal, dict(self.event,stage=stage))
+        self.feed.poll(lambda: False)
+        self.feed.poll(lambda: False)
+        calls = self.broker.desktop_book.handle.call_args_list
+        self.assertEqual([c.args[2]["stage"] for c in calls],["CANCEL","BREAKEVEN"])
+        self.click.assert_not_called()
+
+    def test_duplicate_ref_next_bar_does_not_submit(self):
+        for offset in (2,182):
+            now = self.bar + offset
+            close = datetime.fromtimestamp(now+178,THAI).strftime("%H:%M:%S")
+            with patch("time.time", return_value=now):
+                planb.record(self.journal,dict(self.event,ref="same-id",sent=now,expires_thai=close))
+                self.feed.poll(lambda: False)
+        self.click.assert_called_once()
+        self.assertCountEqual(self.status(),["placed","skipped"])
+
     def test_stop_at_last_check_and_restart_never_submit_old_prep(self):
         planb.record(self.journal, self.event)
         self.feed.poll(Mock(side_effect=[False, False, False, True]))

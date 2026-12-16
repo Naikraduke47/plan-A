@@ -86,14 +86,14 @@ class PanelTest(TestCase):
             s.details.update(book_time=stamp, orders=orders)
             self.assertIn("ใน MT5 เอง", latest_signal(s))
 
-    def test_manual_version_check_only_accepts_version_numbers(self):
-        with patch("panel_state.urlopen") as request:
+    def test_manual_version_check_only_accepts_release_metadata(self):
+        import releases
+        with patch("releases.urlopen") as request:
             response = request.return_value.__enter__.return_value
-            response.geturl.return_value = "https://raw.githubusercontent.com/Naikraduke47/plan-A/main/mt5-screen-trader/VERSION"
-            response.read.return_value = b"999.0.0"
-            self.assertIn("999.0.0", panel_state.check_version())
-            response.read.return_value = b"not a release"
-            self.assertIn("ตรวจรุ่นไม่ได้", panel_state.check_version())
+            response.geturl.return_value = releases.LATEST
+            for bad in (b"999.0.0", b"not a release", b'{"tag_name":"bad"}'):
+                response.read.return_value = bad
+                self.assertIn("ตรวจรุ่นไม่ได้", panel_state.check_version()[0])
 
     def test_matching_order_summarized_only_once(self):
         event = activity.Event(7, self.s.session, time.time(), "BUY", "placed", 55)
