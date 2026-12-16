@@ -45,6 +45,53 @@ class PanelTest(unittest.TestCase):
                 p.render()
                 self.assertFalse(p.start.isEnabled())
 
+    def test_v2_tabs_and_account_control(self):
+        p = self.p
+        p.render()
+        self.assertEqual([p.tabs.tabText(i) for i in range(3)], ["บัญชี MT5", "TradingView", "อัปเดต"])
+        self.assertEqual(p.bind.text(), "ตรวจสอบบัญชี MT5")
+        self.assertFalse(p.manage.isEnabled())
+        p.bind_demo()
+        p.send.assert_called_once_with("account", identity="key")
+        self.assertFalse(p.start.isEnabled())
+
+    def test_permission_for_one_launch_only(self):
+        p = self.p
+        p.state["configured"] = True
+        p.api_identity, p.api_ready = "key", True
+        p.render()
+        p.manage.setChecked(True)
+        with patch("panel.tunnel.launch"), patch("panel.subprocess.Popen"):
+            p.start.click()
+        self.assertTrue(p.next_manage)
+        self.assertFalse(p.manage.isChecked())
+        self.assertFalse(p.manage.isEnabled())
+
+    def test_stale_test_and_wrong_identity(self):
+        p = self.p
+        p.phase = "record"
+        p.test_id = "tv-test-42"
+        p.state.update(test_id="tv-test-41", test="11:59:00")
+        p.render()
+        self.assertNotIn("รับ TEST รอบนี้แล้ว", p.proof.text())
+        p.state.update(test_id=p.test_id)
+        p.render()
+        self.assertIn("รับ TEST รอบนี้แล้ว", p.proof.text())
+        p.phase = "idle"
+        p.api_identity, p.api_ready = "old", True
+        p.render()
+        self.assertFalse(p.manage.isEnabled())
+        self.assertFalse(p.message.isEnabled())
+
+    def test_disconnection_stops(self):
+        p = self.p
+        p.phase = "trading"
+        p.last_response = 0
+        p.proc = Mock()
+        p.tick()
+        p.send.assert_called_once_with("stop")
+        self.assertEqual(p.phase, "stopping")
+
     def test_late_https_callback_cannot_arm_after_stop(self):
         p = self.p
         p.phase, p.intent, p.agent = "linking", "key", Mock()

@@ -83,13 +83,18 @@ def shortcut():
     info.write_bytes(plistlib.dumps(dict(CFBundleName="NONG ZUUS", CFBundleIdentifier=identifier,
                                          CFBundleExecutable="Zuus", CFBundlePackageType="APPL",
                                          NSHighResolutionCapable=True)))
-    launcher.write_text("#!/bin/zsh\nset -e\numask 077\ncd " + shlex.quote(str(ROOT)) +
+    temporary = launcher.with_suffix(".new")
+    temporary.write_text("#!/bin/zsh\nset -e\numask 077\ncd " + shlex.quote(str(ROOT)) +
                         "\nexec .venv/mac/bin/python -B macos/panel.py\n")
-    launcher.chmod(0o700)
+    temporary.chmod(0o700)
+    temporary.replace(launcher)
     print("ติดตั้งแล้ว", app)
 
 
 if __name__ == "__main__":
     os.umask(0o077)
+    import PySide6.QtWidgets
+    import keyring
+    import panel
     install()
     shortcut()

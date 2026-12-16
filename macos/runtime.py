@@ -15,7 +15,7 @@ def wine_env():
     if not WINE.is_file() or not (PREFIX / "system.reg").is_file():
         raise RuntimeError("ติดตั้ง MetaTrader 5 จาก MetaQuotes และเปิดแอปอย่างน้อยหนึ่งครั้งก่อน")
     env = os.environ.copy()
-    for key in ("NGROK_AUTHTOKEN", "NONG_ZUUS_EXPECTED_ACCOUNT", "LOCALAPPDATA"):
+    for key in ("NONG_ZUUS_MANAGE", "NGROK_AUTHTOKEN", "NONG_ZUUS_EXPECTED_ACCOUNT", "LOCALAPPDATA"):
         env.pop(key, None)
     env.update(WINEPREFIX=str(PREFIX), WINEDEBUG="-all", OPENBLAS_NUM_THREADS="1", NONG_ZUUS_MAC="1")
     return env

@@ -1,0 +1,95 @@
+import hashlib
+import io
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
+
+import install
+import setup
+import updates
+
+
+def release(arch="universal", version="99.0.1", body=b"test payload"):
+    name = f"NONG-ZUUS-Setup-{arch}.dmg"
+    return dict(tag_name="v" + version, draft=False, prerelease=False, assets=[
+        dict(name=name, size=len(body), digest="sha256:" + hashlib.sha256(body).hexdigest(),
+             browser_download_url=f"{updates.PAGE}/download/v{version}/{name}")])
+
+
+class ReleaseTest(unittest.TestCase):
+    def test_mac_arch_and_fallback(self):
+        data = release()
+        data["assets"].extend(release("arm64")["assets"])
+        self.assertIn("arm64", updates.select_release(data, "arm64")[1].name)
+        self.assertIn("universal", updates.select_release(data, "x86_64")[1].name)
+        self.assertIsNone(updates.select_release(release("arm64"), "x86_64")[1])
+        self.assertIsNone(updates.select_release(release("x86_64"), "arm64")[1])
+
+    def test_no_new_release_or_exe(self):
+        self.assertIsNone(updates.select_release(release(version=updates.VERSION), "arm64")[1])
+        data = release()
+        data["assets"][0]["name"] = "NONG-ZUUS-Setup.exe"
+        self.assertIsNone(updates.select_release(data, "arm64")[1])
+        with patch.object(updates, "urlopen", side_effect=HTTPError("url", 404, "", {}, None)):
+            self.assertIsNone(updates.check()[1])
+
+    def test_reject_bad_metadata(self):
+        for key, val in [("size", -1), ("size", True), ("size", updates.LIMIT + 1),
+                         ("digest", None), ("browser_download_url", "https://example.invalid")]:
+            data = release()
+            data["assets"][0][key] = val
+            with self.assertRaises(ValueError):
+                updates.select_release(data, "arm64")
+
+    def test_verify_before_replace(self):
+        asset = updates.select_release(release(), "arm64")[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / asset.name
+            target.write_bytes(b"old")
+            for body, error in [(b"test", None), (b"test payload!", None), (b"test payloae", None),
+                                (b"test payload", OSError()), (b"test payload", None)]:
+                stream = io.BytesIO(body)
+                stream.geturl = lambda: asset.url
+                with patch.object(updates, "urlopen", return_value=stream), \
+                        patch.object(updates, "verify_signature", side_effect=error) as verify:
+                    if body != b"test payload" or error:
+                        with self.assertRaises((ValueError, OSError)):
+                            updates.download(asset, root)
+                        self.assertEqual(target.read_bytes(), b"old")
+                    else:
+                        self.assertEqual(updates.download(asset, root).read_bytes(), body)
+                        verify.assert_called_once()
+                    self.assertEqual(list(root.iterdir()), [target])
+
+
+class InstallTest(unittest.TestCase):
+    def test_fresh_and_upgrade_keep_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            src = home / "source"
+            src.mkdir()
+            data = home / "profile"
+            data.write_text("unchanged")
+            with patch.object(Path, "home", return_value=home):
+                for version in ("old", "new"):
+                    (src / "VERSION").write_text(version)
+                    root = install.prepare(src, home / "versions")
+                    with patch.object(setup, "ROOT", root):
+                        setup.shortcut()
+                    launcher = home / "Desktop/NONG ZUUS.app/Contents/MacOS/Zuus"
+                    self.assertIn(str(root), launcher.read_text())
+                    self.assertNotIn("start", launcher.read_text())
+                    self.assertEqual(data.read_text(), "unchanged")
+            self.assertEqual(sorted(f.read_text() for f in home.glob("versions/*/VERSION")), ["new", "old"])
+
+    def test_panel_lock_and_foreign_app(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "panel.lock"
+            with install.exclusive(path), self.assertRaises(BlockingIOError), install.exclusive(path):
+                self.fail()
+            (Path(tmp) / "Desktop/NONG ZUUS.app").mkdir(parents=True)
+            with patch.object(Path, "home", return_value=Path(tmp)), self.assertRaises(RuntimeError):
+                setup.shortcut()

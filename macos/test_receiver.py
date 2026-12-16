@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 import unittest
+from unittest.mock import patch
 import os
 
 
@@ -23,8 +24,11 @@ class LocalIngress(unittest.TestCase):
             root = "http://127.0.0.1:8765"
             with urlopen(root + "/healthz", timeout=3) as response:
                 self.assertEqual(json.load(response)["mode"], "record-only")
+            with patch.object(receiver, "receiver_public_url", return_value="https://test.invalid"):
+                test_id = service.handle(dict(action="link", public="https://test.invalid", save=True))
+            self.assertFalse(service.status()["test"])
             req = Request(root + receiver.route(bridge.STATE),
-                          json.dumps(dict(event="TEST", signal_id="local-test",
+                          json.dumps(dict(event="TEST", signal_id=test_id,
                                           sent_at=datetime.now(timezone.utc).isoformat())).encode(),
                           {"Content-Type":"application/json"})
             with self.assertRaises(HTTPError) as denied:
@@ -37,8 +41,12 @@ class LocalIngress(unittest.TestCase):
                 with urlopen(req, timeout=3) as response:
                     self.assertEqual(json.load(response)["result"], status)
             self.assertTrue(service.status()["test"])
+            with patch.object(receiver, "receiver_public_url", return_value="https://test.invalid"):
+                other = service.handle(dict(action="link", public="https://test.invalid", save=True))
+            self.assertNotEqual(other, test_id)
+            self.assertFalse(service.status()["test"])
             self.assertTrue(bridge.STOP.is_file())
-            with self.assertRaises(ValueError):
+            with patch.object(receiver, "receiver_public_url", return_value="https://test.invalid"), self.assertRaises(ValueError):
                 service.start("a" * 64)
             with self.assertRaises(ValueError):
                 service.handle(dict(action="approve", challenge=""))

@@ -51,6 +51,23 @@ class SessionTests(unittest.TestCase):
             self.b.worker.join(3)
             self.assertTrue(bridge.STOP.is_file())
             self.launch.assert_called_once()
+            self.assertIs(self.launch.call_args.kwargs["manage"], False)
+
+    def test_explicit_api_check_and_flag(self):
+        self.b.link(self.b.address, True)
+        terminal = SimpleNamespace(identity="demo", issue="")
+        status = SimpleNamespace(health="record-only", configured=True, terminal=terminal)
+        with patch("bridge.bot_status.inspect_state", return_value=status), patch("bridge.check_account") as check:
+            check.return_value = False
+            for flag in ("1", 1, None, True):
+                with self.assertRaises(ValueError):
+                    self.b.handle(dict(action="start", identity="demo", manage=flag))
+            self.launch.assert_not_called()
+            check.return_value = True
+            self.b.handle(dict(action="start", identity="demo", manage=True))
+            self.b.worker.join(3)
+            check.assert_called_with("demo")
+            self.assertIs(self.launch.call_args.kwargs["manage"], True)
 
     def test_stale_or_canceled_live_prompt_cannot_be_reused(self):
         stop = Mock()

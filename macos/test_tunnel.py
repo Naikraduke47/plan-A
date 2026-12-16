@@ -16,7 +16,8 @@ class TunnelTests(TestCase):
         self.assertIn("--inspect=false", args)
         self.assertNotIn("fake-token", str(args))
         self.assertEqual(launch.call_args.kwargs["env"]["NGROK_AUTHTOKEN"], "fake-token")
-        with patch.dict("os.environ", NGROK_AUTHTOKEN="fake-token"):
+        with patch.dict("os.environ", NGROK_AUTHTOKEN="fake-token", NONG_ZUUS_MANAGE="1"):
+            self.assertNotIn("NONG_ZUUS_MANAGE", wine_env())
             self.assertNotIn("NGROK_AUTHTOKEN", wine_env())
 
     @patch("tunnel.socket.socket")
