@@ -139,7 +139,9 @@ def run_round(args, *, verify_exit=None):
                         row = db.execute("SELECT status,note FROM signals WHERE id=?",
                                          (signal.signal_id,)).fetchone()
                     print(row["status"], row["note"], flush=True)
-                    if row["status"] == "filled" and verify_exit:
+                    if verify_exit:
+                        if row["status"] != "filled":
+                            return 1
                         verify_exit(broker, signal, row["note"], interrupted)
                     return 0 if row["status"] in ("previewed", "filled") else 1
                 time.sleep(0.15)

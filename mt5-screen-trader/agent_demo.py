@@ -1,4 +1,4 @@
-"""Guide a Computer Use agent through four actual demo orders via TradingView, one at a time."""
+"""Guide an authorized installation check (one demo trade) or full four-order test."""
 import argparse
 from contextlib import closing
 from decimal import Decimal
@@ -25,6 +25,14 @@ def check_probe(state, test_id):
         row = db.execute("SELECT payload,status,mode,updated FROM signals WHERE id=?", (test_id,)).fetchone()
     ensure(row and row[1:3] == ("recorded", "capture") and json.loads(row[0]).get("event") == "TEST"
            and -5 <= time.time() - row[3] <= 1800, "match a fresh TradingView TEST from this installation first")
+
+
+def reserve_probe(state, test_id):
+    """Consume this TEST before the first order, even if the helper is interrupted."""
+    with closing(sqlite3.connect(state / "alerts.sqlite3")) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS agent_demo_runs (test_id TEXT PRIMARY KEY)")
+        claimed = db.execute("INSERT OR IGNORE INTO agent_demo_runs VALUES (?)", (test_id,))
+        ensure(claimed.rowcount == 1, "TEST already used, review Trade and History before any new test")
 
 
 def verify_exit(broker, signal, evidence, interrupted):
@@ -70,7 +78,7 @@ def verify_exit(broker, signal, evidence, interrupted):
     raise ValueError("cannot confirm closure, check only the test ticket before continuing")
 
 
-def run(test_id):
+def run(test_id, *, full=False):
     target = use_desktop_target()
     ensure((target.server, target.symbol, target.account_type) == (SERVER, SYMBOL, "demo"), "Castle demo only")
     check_probe(STATE, test_id)
@@ -89,15 +97,20 @@ def run(test_id):
                 ready(DemoTerminal())
             finally:
                 mt5.shutdown()
+    markets = (("BUY", "0.02"), ("SELL", "0.01")) if full else (("BUY", "0.01"),)
+    stops = ("BUY", "SELL") if full else ()
+    total = len(markets) + len(stops)
     with prevent_idle_sleep():
-        for i, (side, lots) in enumerate((("BUY", "0.02"), ("SELL", "0.01")), 1):
+        check_round()
+        reserve_probe(STATE, test_id)
+        for i, (side, lots) in enumerate(markets, 1):
             check_round()
-            print(f"[{i}/4] {side} market. Create one TradingView Price Alert with the following message.", flush=True)
+            print(f"[{i}/{total}] {side} {lots} market. Create one TradingView Price Alert with the following message.", flush=True)
             args = SimpleNamespace(mode="demo", side=side, lots=Decimal(lots), gap=Decimal("6.00"),
                                    seconds=420, max_adverse_points=DEFAULT_MAX_ADVERSE_POINTS)
             ensure(run_round(args, verify_exit=verify_exit) == 0, "market round not verified")
-        for i, side in enumerate(("BUY", "SELL"), 3):
-            print(f"[{i}/4] {side} STOP. Wait for the M3 start time before creating PREP.", flush=True)
+        for i, side in enumerate(stops, len(markets) + 1):
+            print(f"[{i}/{total}] {side} STOP. Wait for the M3 start time before creating PREP.", flush=True)
             with worker_lock(STATE):
                 check_round()
                 try:
@@ -112,16 +125,18 @@ def run(test_id):
                        mt5.positions_get() == mt5.orders_get() == (), "review demo account")
             finally:
                 mt5.shutdown()
-        print("PASS 4/4: both market trades closed, both stops canceled, positions=0 orders=0", flush=True)
+        result = "both market trades closed, both stops canceled" if full else "BUY 0.01 closed"
+        print(f"PASS {total}/{total}: {result}, positions=0 orders=0", flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--test-id", required=True, help="Exact recorded TEST from the TradingView alert log")
-    parser.add_argument("--demo-orders", action="store_true", required=True,
-                        help="Place test orders only in the owner's designated demo account")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--demo-once", action="store_true", help="Installation: one demo BUY 0.01 and verify closure")
+    mode.add_argument("--demo-orders", action="store_true", help="Full test: four demo orders")
     args = parser.parse_args()
     try:
-        run(args.test_id)
+        run(args.test_id, full=args.demo_orders)
     except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
         parser.exit(1, f"STOP: {exc}. Review Trade and History. Do not replay unconfirmed orders.\n")
