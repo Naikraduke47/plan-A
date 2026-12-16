@@ -83,6 +83,16 @@ class PanelTest(unittest.TestCase):
         self.assertFalse(p.manage.isEnabled())
         self.assertFalse(p.message.isEnabled())
 
+    def test_stopping_receiver_clears_test_hint(self):
+        p = self.p
+        p.phase = "record"
+        p.note.setText("วางใน Message • เลือก Once only")
+        p.proc = Mock()
+        p.halt()
+        self.assertEqual(p.note.text(), "")
+        self.assertFalse(p.copy.isEnabled())
+        self.assertFalse(p.message.isEnabled())
+
     def test_disconnection_stops(self):
         p = self.p
         p.phase = "trading"

@@ -118,3 +118,25 @@ class AgentOrders(unittest.TestCase):
         self.market.assert_not_called()
         self.journal.desktop_update(key,time.time(),"stopped",{})
         self.assertTrue(agent.stopped_session(self.state))
+
+    def test_wine_waits_for_close_without_reclicking(self):
+        s = Signal("planb@test", "GOLD", "BUY", time.time(), "0.02", "2900", "3100", "3000")
+        deal_in = Obj(ticket=2, order=1, entry=agent.mt5.DEAL_ENTRY_IN, volume=.02, comment=s.tag)
+        deal_out = Obj(ticket=5, order=4, entry=agent.mt5.DEAL_ENTRY_OUT, volume=.02, price=3001)
+        position = Obj(identifier=3, ticket=3, symbol="GOLD", volume=.02, comment=s.tag,
+                       type=agent.mt5.POSITION_TYPE_BUY)
+        import sys
+        from unittest.mock import Mock
+        mac = Mock()
+        self.positions.side_effect = [(position,), (position,), ()]
+        with patch.dict("os.environ", NONG_ZUUS_MAC="1"), patch.dict(sys.modules, demo_trade=mac), \
+                patch.object(agent.mt5, "orders_get", side_effect=[(), (Obj(),), ()]), \
+                patch.object(agent.mt5, "history_deals_get", return_value=(deal_in, deal_out)), \
+                patch.object(agent.time, "sleep"):
+            agent.verify_exit(self.broker, s, "order=1 deal=2 position=3 lots=0.02", lambda: False)
+        mac.close_demo.assert_called_once()
+        mac.dismiss_done.assert_called_once_with(self.broker, 3, 4)
+
+    def test_order_before_close_remains_a_hard_stop(self):
+        with patch.object(agent.mt5, "orders_get", return_value=(Obj(),)), self.assertRaisesRegex(ValueError, "Trade tab"):
+            agent.verify_exit(self.broker, None, "order=1 deal=2 position=3 lots=0.02", lambda: False)

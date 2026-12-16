@@ -41,10 +41,17 @@ def verify_exit(broker, signal, evidence, interrupted):
     order, deal, position = map(int, match.groups())
     deadline = time.monotonic() + 240
     announced = False
+    close_grace = 0
     while time.monotonic() < deadline and not interrupted():
         ensure(broker.account().trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO, "demo only")
         active = mt5.positions_get()
-        ensure(active is not None and mt5.orders_get() == (), "review demo Trade tab")
+        orders = mt5.orders_get()
+        # Wine can show the closing request briefly before the deal settles.
+        # Retry reads only, never a second click. Require an empty book before success.
+        if announced and time.monotonic() < close_grace and (active is None or orders != ()):
+            time.sleep(.15)
+            continue
+        ensure(active is not None and orders == (), "review demo Trade tab")
         if active:
             ensure(len(active) == 1 and active[0].identifier == position and active[0].symbol == SYMBOL
                    and dec(active[0].volume) == dec(signal.lots) and active[0].comment == signal.tag
@@ -56,6 +63,7 @@ def verify_exit(broker, signal, evidence, interrupted):
                 if os.environ.get("NONG_ZUUS_MAC") == "1":
                     from demo_trade import close_demo
                     close_demo(broker, signal, active[0], interrupted)
+                    close_grace = time.monotonic() + 4
                 active_ticket = active[0].ticket
                 announced = True
         else:

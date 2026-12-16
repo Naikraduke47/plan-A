@@ -160,7 +160,7 @@ class Panel(QWidget):
         if self.phase == "record" and self.test_id:
             data = {"event": "TEST", "signal_id": self.test_id, "sent_at": "{{timenow}}"}
             QApplication.clipboard().setText(json.dumps(data, separators=(",", ":")))
-            self.note.setText("วางใน Message ของ Price Alert แบบ Once only แล้วตรวจผล TEST")
+            self.note.setText("วางใน Message • เลือก Once only และเปิดเฉพาะ Webhook URL แล้วตรวจผล TEST")
 
     def check_test(self):
         if self.phase == "record":
@@ -500,7 +500,7 @@ class Panel(QWidget):
         if self.phase == "stopping":
             return
         self.phase = "stopping"
-        if self.note.text().startswith(("ตรวจ HTTPS ผ่าน", "คัดลอก URL", "บัญชีเงินจริง")):
+        if self.note.text().startswith(("ตรวจ HTTPS ผ่าน", "คัดลอก URL", "วางใน Message", "บัญชีเงินจริง")):
             self.note.clear()
         self.render()
         self.send("stop")
