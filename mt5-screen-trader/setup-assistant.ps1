@@ -14,4 +14,4 @@ Write-Host '2/3 เตรียม Python และ ngrok พร้อมทด�
 if ($LASTEXITCODE) { throw 'กรุณาติดตั้งส่วน Tcl/Tk ของ Python 3.14 แล้วลองใหม่' }
 Write-Host '3/3 สร้างปุ่มบน Desktop และเปิดหน้าตรวจสอบ บอทยังหยุดอยู่'
 & $installer -Step DesktopControls
-Start-Process -FilePath (Join-Path $rt 'venv\Scripts\pythonw.exe') -ArgumentList ('-B "{0}"' -f (Join-Path $PSScriptRoot 'bot_status.py')) -WindowStyle Normal
+Start-Process -FilePath (Join-Path $rt 'venv\Scripts\pythonw.exe') -ArgumentList ('-B "{0}" --setup' -f (Join-Path $PSScriptRoot 'bot_status.py')) -WindowStyle Normal

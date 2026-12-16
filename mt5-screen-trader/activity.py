@@ -15,6 +15,14 @@ def reason_text(note):
         ("beyond limit", "ราคาเกินระยะที่กำหนด"),
         ("signal_expired", "สัญญาณหมดอายุ"),
         ("signal_in_future", "เวลาของสัญญาณอยู่ในอนาคต"),
+        ("bot slot occupied", "มีไม้ของบอทอยู่แล้ว รวมคำสั่งรอราคา"),
+        ("unknown GOLD owner", "ไม่ทราบเจ้าของไม้ GOLD"),
+        ("unverified bot", "ยืนยันเลขคำสั่งบอทไม่ได้"),
+        ("GOLD query failed", "อ่านรายการ GOLD ไม่ได้"),
+        ("management API unavailable", "MT5 ไม่อนุญาตให้จัดการผ่าน API ตรวจไม้ใน MT5 เอง"),
+        ("breakeven price", "ราคา SL ไม่ตรงราคาเปิดจริงหรือไม่ปลอดภัย"),
+        ("wrong management reference", "ตรวจ Ref-ID และ Sent-At ให้ตรงไม้บอท"),
+        ("management", "ยืนยันสัญญาณจัดการไม้ไม่ได้"),
         ("existing GOLD", "มีไม้เดิมหรืออ่านรายการไม่ได้"),
         ("clock", "ต้องตรวจเวลาเครื่อง"),
         ("worker stopped", "ผู้ใช้หยุดบอท"),
@@ -45,6 +53,7 @@ OBSERVATIONS = {
     "SIGNAL": "บันทึกสัญญาณเท่านั้น",
 }
 OUTCOMES = {
+    "protected": "เลื่อน SL แล้ว ตรวจยืนยันใน MT5 แล้ว",
     "filled": "เคยจับคู่แล้ว", "placed": "เคยวางไม้แล้ว", "canceled": "ยกเลิกแล้ว",
     "queued": "รอดำเนินการ", "preparing": "กำลังตรวจเงื่อนไข", "submitting": "กำลังรอยืนยันผล",
     "uncertain": "ยังไม่ทราบผล • ตรวจประวัติใน MT5", "recorded": "บันทึกอย่างเดียว",
@@ -79,11 +88,14 @@ def read_events(path, account_key, *, orders_only=False):
             return []
         pending = ("desktop_pending" if "desktop_pending" in tables else
                    "(SELECT NULL receipt,NULL account_key,NULL status,NULL note)")
+        management = ("management" if "management" in tables else
+                      "(SELECT NULL receipt,NULL account_key,NULL status,NULL note)")
         query = f"""SELECT e.id,e.session,e.received,coalesce(s.payload,r.event_json),
-                   coalesce(s.status,p.status),coalesce(s.note,p.note,'')
+                   coalesce(s.status,p.status,m.status),coalesce(s.note,p.note,m.note,'')
                    FROM desktop_events e LEFT JOIN signals s ON s.id=e.signal_id
                    LEFT JOIN planb_receipts r ON r.id=e.receipt
                    LEFT JOIN {pending} p ON p.receipt=r.id AND p.account_key=e.account_key
+                   LEFT JOIN {management} m ON m.receipt=r.id AND m.account_key=e.account_key
                    WHERE e.account_key=?"""
         if orders_only:
             query += " AND (s.status='filled' OR p.status='placed') ORDER BY e.id DESC LIMIT 1"
@@ -98,6 +110,8 @@ def read_events(path, account_key, *, orders_only=False):
         label = side if side in ("BUY", "SELL") else "สัญญาณ"
         if stage == "PREP":
             label += " STOP"
+        if stage in ("CANCEL", "BREAKEVEN"):
+            label = stage
         lots = str(data.get("lots", ""))
         if re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,8})?", lots):
             label += "  " + lots + " ล็อต"
@@ -148,7 +162,7 @@ def reconcile(api, event, positions, pending):
 
 def update_book(api, broker, path, details):
     # Read between dispatches only. A failed diagnostic must not alter an order decision.
-    details.update(positions=None, orders=None, book_time=None, latest=None)
+    details.update(positions=None, orders=None, book_time=None, latest=None, ownership=None)
     try:
         broker.account()
         positions = api.positions_get(symbol=broker.symbol)
@@ -157,6 +171,12 @@ def update_book(api, broker, path, details):
             return
         broker.account()
         details.update(positions=len(positions), orders=len(pending), book_time=time.time())
+        book = vars(broker).get("desktop_book")
+        if book is not None:
+            try:
+                details["ownership"] = book.counts(pending, positions)
+            except ValueError:
+                details["ownership"] = "unknown"
         events = read_events(path, details["account_key"], orders_only=True)
         if events:
             last = events[0]

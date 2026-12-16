@@ -165,7 +165,7 @@ def inspect_state(state):
                            {"offline": "ปิดอยู่", "record-only": "บันทึกอย่างเดียว", "demo": "โหมดเดโม",
                             "live": "กำลังรับสัญญาณบัญชีจริง"}.get(health, "ตรวจไม่ได้")),
     }
-    terminal = TerminalStatus("ให้ผู้ติดตั้งผูกเดโม Castle Market ก่อน", "ยังไม่ผูกบัญชี")
+    terminal = TerminalStatus("เปิดตั้งค่า แล้วผูกเดโม Castle Market ครั้งแรก", "ยังไม่ผูกบัญชี")
     try:
         rt = state.parent
         if needs_setup(rt):
@@ -226,7 +226,7 @@ def summary(snapshot, clock):
         if snapshot.health == "record-only":
             return title, 0, "กำลังรับสัญญาณเพื่อบันทึกเท่านั้น"
         if not snapshot.configured:
-            return title, 2, "ให้ผู้ติดตั้งเชื่อมต่อ TradingView ก่อน"
+            return title, 2, "เปิดตั้งค่า แล้วทดสอบ TradingView"
         if terminal.real:
             return title, 2, "ต้องยืนยันใช้เงินจริงทุกครั้งที่เริ่ม"
         return title, 0, "เมื่อเริ่ม บอทจะตรวจบัญชีและการเชื่อมต่อ"

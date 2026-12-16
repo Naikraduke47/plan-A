@@ -112,8 +112,7 @@ class DemoTerminal:
             account = self.account()
         info = mt5.symbol_info(self.symbol)
         ensure(info and info.trade_mode == mt5.SYMBOL_TRADE_MODE_FULL, "symbol not tradable")
-        ensure(mt5.positions_get(symbol=self.symbol) == () and mt5.orders_get(symbol=self.symbol) == (),
-               "existing GOLD position/order or query failed")
+        check_available(self)
         lots, sl, tp = map(dec, (signal.lots, signal.sl, signal.tp))
         validate_volume(info, lots)
         size = dec(info.trade_tick_size)
@@ -169,6 +168,16 @@ class DemoTerminal:
                 return None
         price = sum(dec(d.price) * dec(d.volume) for d in matches) / volume
         return f"order={order} deal={matches[0].ticket} position={position_id} lots={volume} price={price} sl={signal.sl} tp={signal.tp}"
+
+
+def check_available(broker):
+    # Only desktop sessions have an account-scoped ledger. Rehearsals require a flat account.
+    book = vars(broker).get("desktop_book")
+    if book is not None:
+        book.check_entry()
+    else:
+        ensure(mt5.orders_get(symbol=broker.symbol) == () and mt5.positions_get(symbol=broker.symbol) == (),
+               "existing GOLD position/order or query failed")
 
 
 class OrderForm:

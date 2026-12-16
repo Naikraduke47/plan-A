@@ -1,6 +1,7 @@
 """Single-instance Windows panel. Opening it never starts trading."""
 from concurrent.futures import ThreadPoolExecutor
 import os
+import sys
 import time
 import tkinter as tk
 from tkinter import messagebox
@@ -69,6 +70,9 @@ class Panel:
         self.block_until = self.generation = self.last_read = 0
         self.notice = self.action = ""
         self.details = None
+        self.management = tk.BooleanVar(root, value=False)
+        self.release = None
+        self.update_text = tk.StringVar(root, value="กำลังตรวจรุ่น…")
         self.warned = False
         self.awaiting = False
         self.stopping = False
@@ -79,6 +83,8 @@ class Panel:
             root.iconbitmap(str(ICON))
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.build()
+        self.show_setup = "--setup" in sys.argv[1:]
+        self.check_update()
         self.tick()
 
     def build(self):
@@ -94,7 +100,9 @@ class Panel:
         top = tk.Frame(root, bg=NAVY, padx=pad, pady=9)
         top.pack(fill="x")
         tk.Label(top, text=BRAND, bg=NAVY, fg="white", font=("Segoe UI", 16, "bold")).pack(side="left")
-        tk.Label(top, text="GOLD", bg=NAVY, fg="#8fdfcf", font=("Segoe UI", 12, "bold")).pack(side="right")
+        self.settings = tk.Button(top, text="ตั้งค่า / เปลี่ยนบัญชี", command=self.setup,
+                                  relief="flat", bg=PALE, fg=BLUE, font=(font, 12))
+        self.settings.pack(side="right")
         bar = tk.Frame(root, bg=PALE, padx=pad, pady=5)
         bar.pack(side="bottom", fill="x")
         self.stamp = tk.Label(bar, text="กำลังตรวจ…", bg=PALE, fg=MUTED, font=(font, 11))
@@ -175,6 +183,8 @@ class Panel:
             ok = link == "พร้อมรับสัญญาณ"
             data["MT5"] = "เชื่อมต่อแล้ว" if not terminal.issue and active and s.details else "ตรวจสอบใน MT5"
             data["รับสัญญาณ"] = link
+            if s.details.get("management"):
+                data["รับสัญญาณ"] += " • จัดการ SL / Pending"
             if not ok and active and not terminal.issue:
                 level = 0 if self.tunnel is None and link == "กำลังตรวจสอบ" else 2
                 if level == 2:
@@ -227,7 +237,9 @@ class Panel:
         self.notice = ""
         self.stopping = action == "Stop"
         self.block_until = time.monotonic() + 0.75
-        self.tasks[action] = (self.generation, self.pool.submit(run_control, action, self.s))
+        manage = self.management.get() and action == "Start"
+        self.management.set(False)
+        self.tasks[action] = (self.generation, self.pool.submit(run_control, action, self.s, manage=manage))
         self.next_state = 0
         self.render()
 
@@ -254,7 +266,15 @@ class Panel:
             elif name == "state" and key == self.generation:
                 old = self.s
                 self.s = result or Snapshot("unknown", TerminalStatus(), {})
+                if old and old.terminal.identity != self.s.terminal.identity:
+                    self.management.set(False)
+                    self.notice = ""
+                    if self.details and self.details.winfo_exists():
+                        self.details.destroy()
                 self.last_read = now
+                if self.show_setup:
+                    self.show_setup = False
+                    self.root.after_idle(self.setup)
                 if not old or (old.session, old.mode, old.health) != (self.s.session, self.s.mode, self.s.health):
                     self.tunnel = None
                     self.next_tunnel = 0
@@ -269,8 +289,12 @@ class Panel:
             elif name == "tunnel" and self.s and key == (self.s.session, self.s.health):
                 self.tunnel = result or "unavailable"
                 self.next_tunnel = now + (60 if self.tunnel == "ready" else 15)
-            elif name == "version" and self.details and self.details.winfo_exists():
-                self.version.configure(text=result or "ตรวจรุ่นไม่ได้", state="normal")
+            elif name == "version":
+                label, self.release = result or ("ตรวจรุ่นไม่ได้", None)
+                self.update_text.set(label)
+                self.settings.configure(text="ตั้งค่า • " + label if self.release else "ตั้งค่า / เปลี่ยนบัญชี")
+                if self.details and self.details.winfo_exists():
+                    self.version.configure(text=label + " • ตรวจอีกครั้ง", state="normal")
         if self.block_until and now >= self.block_until:
             self.block_until = 0
             changed = True
@@ -341,8 +365,20 @@ class Panel:
 
     def check_update(self):
         if "version" not in self.tasks:
-            self.version.configure(text="กำลังตรวจรุ่น…", state="disabled")
+            self.update_text.set("กำลังตรวจรุ่น…")
+            if self.details and self.details.winfo_exists():
+                self.version.configure(text="กำลังตรวจรุ่น…", state="disabled")
             self.tasks["version"] = (0, self.pool.submit(check_version))
+
+    def setup(self):
+        from setup_panel import SetupPanel
+        if (not self.s or self.awaiting or {"Start", "Stop"}.intersection(self.tasks)
+                or self.s.mode != "stopped" or self.s.health not in ("offline","record-only")):
+            self.notice = "กรุณาหยุดบอทก่อนเปิดตั้งค่า"
+            self.render()
+            return
+        self.notice = ""
+        SetupPanel(self)
 
     def restore(self):
         self.tray.remove()

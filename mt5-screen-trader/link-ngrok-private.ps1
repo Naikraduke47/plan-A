@@ -19,4 +19,4 @@ try {
         if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
     }
 } finally { $secret.Dispose() }
-Write-Host 'Saved for this Windows user. Return to your installation agent.'
+Write-Host 'Saved for this Windows user. Return to NONG ZUUS.'

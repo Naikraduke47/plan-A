@@ -47,7 +47,7 @@ def run(kind):
     from check_demo import check
     with worker_lock(STATE):
         ensure((STATE / "mt5-worker.stop").is_file(), "Press Stop Bot before preview")
-        target = use_desktop_target()
+        target = use_desktop_target(for_session=True)
         ensure((target.account_type, target.server, target.symbol) == ("demo", SERVER, SYMBOL),
                "Castle Market GOLD demo required")
         clock = TradingClock()

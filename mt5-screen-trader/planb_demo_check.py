@@ -9,7 +9,7 @@ from decimal import Decimal
 import planb
 from planb import BAR_SECONDS, THAI, expiry_utc
 from demo_target import SERVER, SYMBOL, local_target
-from mt5_screen import DemoTerminal, ensure, mt5, validate_volume
+from mt5_screen import DemoTerminal, check_available, ensure, mt5, validate_volume
 from receiver import STATE
 from signals import Journal, number
 
@@ -31,8 +31,7 @@ def check_pending(broker, event, received):
 def pending_request(broker, event, received, lots):
     broker.account()
     ensure(event["symbol"] == "XAUUSD" and event["side"] in ("BUY", "SELL"), "unexpected instrument or side")
-    ensure(mt5.orders_get(symbol=broker.symbol) == () and mt5.positions_get(symbol=broker.symbol) == (),
-           "GOLD already has an order/position or terminal query failed")
+    check_available(broker)
     tick = broker.quote(6, require_new=True)
     now = time.time()
     expiry = expiry_utc(event["expires_thai"], received, now)
