@@ -1,6 +1,7 @@
 """Validate the pinned MT5 account and operate its native New Order form."""
 import re
 import time
+import os
 from decimal import Decimal
 from pathlib import Path
 
@@ -9,7 +10,10 @@ import win32api
 import win32con
 import win32gui
 import win32process
-from pywinauto import Desktop
+if os.environ.get("NONG_ZUUS_MAC") == "1":
+    from wine_controls import Desktop
+else:
+    from pywinauto import Desktop
 from demo_target import SERVER, SYMBOL, local_target
 
 FIELD_IDS = {"symbol": 10325, "lots": 10333, "sl": 10334, "tp": 10336}
@@ -350,11 +354,13 @@ class OrderForm:
                 controls = {}
                 def collect(hwnd, _):
                     cid = win32gui.GetDlgCtrlID(hwnd)
-                    if cid in (10415, 10411) and win32gui.IsWindowVisible(hwnd):
+                    if cid in (10415, 10411, 10396, 10394) and win32gui.IsWindowVisible(hwnd):
                         controls[cid] = hwnd
                     return True
                 win32gui.EnumChildWindows(self.dialog, collect, None)
-                status, ok = controls.get(10415), controls.get(10411)
+                # Pending confirmations use a different pair of controls in MT5 on Wine.
+                pair = (10396, 10394) if 10396 in controls and 10415 not in controls else (10415, 10411)
+                status, ok = map(controls.get, pair)
                 if status and ok and win32gui.GetClassName(status).lower() == "static":
                     lines = win32gui.GetWindowText(status).strip().splitlines()
                     if (len(lines) >= 2 and lines[0].startswith(f"#{order_ticket} ") and lines[-1].strip() == "Done"

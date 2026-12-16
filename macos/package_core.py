@@ -17,7 +17,8 @@ def main():
     with zipfile.ZipFile(out,"w",zipfile.ZIP_DEFLATED) as kit:
         for name in FILES:
             kit.write(ROOT / "mt5-screen-trader" / name,"mt5-screen-trader/"+name)
-        for name in ["test_core.py","README.md","package_core.py"]:
+        kit.write(ROOT / 'macos/CORE.md', 'macos/README.md')
+        for name in ['test_core.py', 'package_core.py']:
             kit.write(ROOT / "macos" / name,"macos/"+name)
     with tempfile.TemporaryDirectory() as temp, zipfile.ZipFile(out) as kit:
         kit.extractall(temp)

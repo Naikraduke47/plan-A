@@ -3,6 +3,7 @@ import argparse
 from contextlib import closing
 from decimal import Decimal
 import json
+import os
 import re
 import sqlite3
 import time
@@ -44,6 +45,10 @@ def verify_exit(broker, signal, evidence, interrupted):
             if not announced:
                 print("AGENT: confirm Castle demo in MT5 and close only", signal.side, signal.lots,
                       "ticket", active[0].ticket, "via Close by Market. Waiting for History.", flush=True)
+                if os.environ.get("NONG_ZUUS_MAC") == "1":
+                    from demo_trade import close_demo
+                    close_demo(broker, signal, active[0], interrupted)
+                active_ticket = active[0].ticket
                 announced = True
         else:
             deals = mt5.history_deals_get(position=position)
@@ -56,6 +61,9 @@ def verify_exit(broker, signal, evidence, interrupted):
                            and sum(dec(d.volume) for d in entries) == dec(signal.lots)
                            == sum(dec(d.volume) for d in exits), "deal or exit volume mismatch")
                     broker.account()
+                    if os.environ.get("NONG_ZUUS_MAC") == "1" and announced:
+                        from demo_trade import dismiss_done
+                        dismiss_done(broker, active_ticket, exits[-1].order)
                     print("CLOSED", position, "exit deal", exits[-1].ticket, "price", exits[-1].price, flush=True)
                     return
         time.sleep(.4)
@@ -74,6 +82,13 @@ def run(test_id):
         ensure(stop.is_file() and stop.stat().st_mtime_ns == stamp and stopped_session(STATE)
                and target == use_desktop_target(), "stop or account change detected")
 
+    if os.environ.get("NONG_ZUUS_MAC") == "1":
+        from demo_trade import ready
+        with worker_lock(STATE):
+            try:
+                ready(DemoTerminal())
+            finally:
+                mt5.shutdown()
     with prevent_idle_sleep():
         for i, (side, lots) in enumerate((("BUY", "0.02"), ("SELL", "0.01")), 1):
             check_round()

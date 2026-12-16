@@ -1,5 +1,7 @@
 # เครื่องใหม่ต้องเตรียมอะไรบ้าง
 
+> **ใช้ Mac** ดู [สิ่งที่ต้องเตรียม วิธีติดตั้ง และการทดสอบบน macOS](../macos/README.md) ก่อนเริ่ม
+
 ถ้าเริ่มจากลิงก์ GitHub ให้ใช้ [ติดตั้งจากลิงก์ด้วยคำขอเดียว](INSTALL-FROM-LINK.md) เอเจนต์จะตรวจรายการด้านล่างและติดตั้งส่วนที่ขาดให้
 
 สำหรับเจ้าของเครื่อง Windows ที่เพิ่งติดตั้ง Codex หรือ Claude Code และต้องการให้เอเจนต์ติดตั้ง MT5 Screen Trader ให้ ใช้เอเจนต์ตัวใดตัวหนึ่งบนเครื่องที่จะรัน MT5 ให้ทดสอบ Webhook และส่งมอบไอคอน NONG ZUUS. อันเดียวบน Desktop โดยให้บอทหยุดอยู่
@@ -47,11 +49,9 @@ Get-NetTCPConnection -State Listen -LocalPort 8765,4040 -ErrorAction SilentlyCon
 
 ## 3. ให้เอเจนต์ติดตั้งและรายงานผล
 
-คัดลอกข้อความนี้ได้ทั้งใน Codex และ Claude Code
+ส่ง [ลิงก์โครงการ](https://github.com/Naikraduke47/plan-A) ใน Codex หรือ Claude Code แล้วบอกว่า **“ติดตั้งให้หน่อย”** ให้เอเจนต์เปิดหน้าล็อกอินและทำขั้นตอนต่อเองตามสิทธิ์ที่คุณเลือก
 
-> อ่าน REQUIREMENTS.md และ AGENT-INSTALL.md ในโฟลเดอร์นี้ ตรวจเครื่อง Windows ตามรายการแล้วบอกสิ่งที่ขาด ติดตั้งส่วนที่ทำได้ ฉันจะลงชื่อเข้า MT5, ngrok และ TradingView เอง ให้ซ้อม BUY และ SELL แบบ preview ซึ่งเปิดและตรวจฟอร์มอย่างเดียว พอตัวรับพร้อมใน record-only ให้บอกฉันเพื่อส่ง TEST จาก TradingView แล้วช่วยเทียบผลจากบันทึก รายงานว่าขั้นไหนผ่าน ขั้นไหนยังรอ พร้อมหลักฐานที่ปิดข้อมูลส่วนตัวแล้ว
-
-ให้เอเจนต์เริ่มด้วย `.\setup-windows.ps1` สคริปต์จะสร้างสภาพแวดล้อม Python ส่วนตัวใน `%LOCALAPPDATA%\MT5ScreenTrader\venv` ลงแพ็กเกจทั้งเจ็ด ตรวจความเข้ากันได้ และรันชุดทดสอบ หาก PowerShell ปฏิเสธการรันสคริปต์ ให้ตรวจ `Get-ExecutionPolicy -List` และใช้วิธีเปิดใช้สคริปต์ที่ผู้ดูแลเครื่องอนุญาต [นโยบายการรันสคริปต์ PowerShell](https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_execution_policies)
+ให้เอเจนต์ตรวจสถานะก่อน แล้วทำตาม [ลำดับติดตั้ง 7 ขั้น](AGENT-FLOW.md) เมื่อถึงขั้นรัน `.\setup-windows.ps1` สคริปต์จะสร้างสภาพแวดล้อม Python ส่วนตัวใน `%LOCALAPPDATA%\MT5ScreenTrader\venv` ลงแพ็กเกจทั้งเจ็ด ตรวจความเข้ากันได้ และรันชุดทดสอบ หาก PowerShell ปฏิเสธการรันสคริปต์ ให้ตรวจ `Get-ExecutionPolicy -List` และใช้วิธีเปิดใช้สคริปต์ที่ผู้ดูแลเครื่องอนุญาต [นโยบายการรันสคริปต์ PowerShell](https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_execution_policies)
 
 หากเอเจนต์เข้าถึงหน้าต่าง MT5 ไม่ได้ ให้เจ้าของรันขั้นตรวจฟอร์มจาก PowerShell ในเดสก์ท็อปเดียวกับ MT5 ช่วงตรวจรับให้ตรวจสถานะตัวรับในโหมดบันทึกจาก PowerShell ปกติ
 
