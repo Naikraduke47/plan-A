@@ -35,7 +35,7 @@ def reserve_probe(state, test_id):
         ensure(claimed.rowcount == 1, "TEST already used, review Trade and History before any new test")
 
 
-def verify_exit(broker, signal, evidence, interrupted):
+def verify_exit(broker, signal, evidence, interrupted, *, guided=None):
     match = re.match(r"order=(\d+) deal=(\d+) position=(\d+) ", evidence)
     ensure(match, "missing position ID, review History")
     order, deal, position = map(int, match.groups())
@@ -46,7 +46,7 @@ def verify_exit(broker, signal, evidence, interrupted):
         ensure(broker.account().trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO, "demo only")
         active = mt5.positions_get()
         orders = mt5.orders_get()
-        # Wine can show the closing request briefly before the deal settles.
+        # A closing request can appear briefly before the deal settles.
         # Retry reads only, never a second click. Require an empty book before success.
         if announced and time.monotonic() < close_grace and (active is None or orders != ()):
             time.sleep(.15)
@@ -58,14 +58,17 @@ def verify_exit(broker, signal, evidence, interrupted):
                    and active[0].type == (mt5.POSITION_TYPE_BUY if signal.side == "BUY" else mt5.POSITION_TYPE_SELL),
                    "position changed, do not close a different ticket")
             if not announced:
-                print("AGENT: confirm Castle demo in MT5 and close only", signal.side, signal.lots,
-                      "ticket", active[0].ticket, "via Close by Market. Waiting for History.", flush=True)
+                if guided is None:
+                    print("AGENT: confirm Castle demo in MT5 and close only", signal.side, signal.lots,
+                          "ticket", active[0].ticket, "via Close by Market. Waiting for History.", flush=True)
                 if os.environ.get("NONG_ZUUS_MAC") == "1":
                     from demo_trade import close_demo
                     close_demo(broker, signal, active[0], interrupted)
                     close_grace = time.monotonic() + 4
                 active_ticket = active[0].ticket
                 announced = True
+            if guided and guided.tick(broker, signal, active[0], interrupted):
+                close_grace = time.monotonic() + 4
         else:
             deals = mt5.history_deals_get(position=position)
             if deals:
@@ -77,6 +80,8 @@ def verify_exit(broker, signal, evidence, interrupted):
                            and sum(dec(d.volume) for d in entries) == dec(signal.lots)
                            == sum(dec(d.volume) for d in exits), "deal or exit volume mismatch")
                     broker.account()
+                    if guided and guided.form:
+                        guided.form.close_receipt(exits[-1].order)
                     if os.environ.get("NONG_ZUUS_MAC") == "1" and announced:
                         from demo_trade import dismiss_done
                         dismiss_done(broker, active_ticket, exits[-1].order)
@@ -86,8 +91,12 @@ def verify_exit(broker, signal, evidence, interrupted):
     raise ValueError("cannot confirm closure, check only the test ticket before continuing")
 
 
-def run(test_id, *, full=False):
+def run(test_id, *, full=False, expected_identity=None, guided=None):
+    ensure(guided is None or (expected_identity and not full and os.environ.get("NONG_ZUUS_MAC") != "1"),
+           "guided close is for one Windows demo only")
     target = use_desktop_target()
+    if expected_identity is not None:
+        ensure(not full and target.identity == expected_identity, "setup demo account changed")
     ensure((target.server, target.symbol, target.account_type) == (SERVER, SYMBOL, "demo"), "Castle demo only")
     check_probe(STATE, test_id)
     stop = STATE / "mt5-worker.stop"
@@ -116,7 +125,14 @@ def run(test_id, *, full=False):
             print(f"[{i}/{total}] {side} {lots} market. Create one TradingView Price Alert with the following message.", flush=True)
             args = SimpleNamespace(mode="demo", side=side, lots=Decimal(lots), gap=Decimal("6.00"),
                                    seconds=420, max_adverse_points=DEFAULT_MAX_ADVERSE_POINTS)
-            ensure(run_round(args, verify_exit=verify_exit) == 0, "market round not verified")
+            if expected_identity is not None:
+                args.expected_identity = expected_identity
+            verify = verify_exit
+            if guided:
+                from functools import partial
+                args.guided = guided
+                verify = partial(verify_exit, guided=guided)
+            ensure(run_round(args, verify_exit=verify) == 0, "market round not verified")
         for i, side in enumerate(stops, len(markets) + 1):
             print(f"[{i}/{total}] {side} STOP. Wait for the M3 start time before creating PREP.", flush=True)
             with worker_lock(STATE):
@@ -140,11 +156,17 @@ def run(test_id, *, full=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--test-id", required=True, help="Exact recorded TEST from the TradingView alert log")
+    parser.add_argument("--expected-identity", help="Require the demo selected in the setup window")
+    parser.add_argument("--close-event")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--demo-once", action="store_true", help="Installation: one demo BUY 0.01 and verify closure")
     mode.add_argument("--demo-orders", action="store_true", help="Full test: four demo orders")
     args = parser.parse_args()
     try:
-        run(args.test_id, full=args.demo_orders)
+        guided = None
+        if args.close_event:
+            from windows_demo import GuidedClose
+            guided = GuidedClose(args.close_event)
+        run(args.test_id, full=args.demo_orders, expected_identity=args.expected_identity, guided=guided)
     except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
         parser.exit(1, f"STOP: {exc}. Review Trade and History. Do not replay unconfirmed orders.\n")

@@ -235,6 +235,7 @@ class Journal:
                     self.record_event(db, signal_id=signal.signal_id)
                 db.commit()
                 raise
+            note = ""
             if mode in ("worker","desktop"):
                 self.record_event(db, signal_id=signal.signal_id)
                 session = db.execute("SELECT started,state FROM desktop_session WHERE id=1").fetchone()
@@ -244,9 +245,12 @@ class Journal:
                     mode = self.worker_mode(db)
                     if session and session["state"] == "running" and signal.sent < session["started"]:
                         mode = "capture"
+                        note = "before session"
+                if mode == "capture" and not note:
+                    note = "clock paused" if session and session["state"] == "clock-paused" else "capture only"
             status = "recorded" if mode == "capture" else "queued"
-            db.execute("INSERT INTO signals VALUES(?,?,?,?,'',?)",
-                       (signal.signal_id, body, mode, status, time.time()))
+            db.execute("INSERT INTO signals VALUES(?,?,?,?,?,?)",
+                       (signal.signal_id, body, mode, status, note, time.time()))
             db.commit()
             return status, mode
 

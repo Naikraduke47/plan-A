@@ -8,7 +8,7 @@ import time
 from contextlib import closing
 from datetime import datetime, timezone
 
-from entry_price import EntryPrice, points_limit
+from entry_price import DEFAULT_MAX_ADVERSE_POINTS, EntryPrice, points_limit
 
 
 def utc(epoch):
@@ -59,7 +59,7 @@ def watch(db, quote, duration, limit, stream):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seconds", type=int, default=180)
-    parser.add_argument("--max-adverse-points", type=points_limit)
+    parser.add_argument("--max-adverse-points", type=points_limit, default=DEFAULT_MAX_ADVERSE_POINTS)
     args = parser.parse_args()
     if args.seconds <= 0:
         parser.error("--seconds must be positive")

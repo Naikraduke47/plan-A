@@ -10,33 +10,16 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "mt5-screen-trader"
-FILES = """
-activity.py agent_demo.py bot-control.ps1 bot_status.py
-check_demo.py demo_pending_once.py demo_target.py desktop_panel.py
-enable-planb-check.ps1 entry_price.py first_run.py first_run_ui.py
-install-agent.ps1 link-ngrok-private.ps1 mt5_accounts.py mt5_screen.py mt5_worker.py
-order_management.py panel_state.py planb_actions.py planb_demo_check.py
-planb_order_once.py planb_pending.py planb.py planb_rehearsal.py
-preview_orders.py receiver.py releases.py session_confirmation.py
-setup-assistant.ps1 setup_panel.py setup-windows.ps1 signals.py
-start-receiver.ps1 status-shortcut.ps1 test_agent_demo.py test_bot_status.py
-test_castle_preview.py test_demo_target.py test_desktop_pending.py test_desktop_worker.py
-test_desktop_recheck.py test_entry_price.py test_first_run_button.py test_first_run.py test_first_run_ui.py
-test_mt5_accounts.py test_order_form.py test_panel.py test_planb_demo_check.py test_planb_examples.py
-test_planb_order_once.py test_planb.py test_portable_policy.py test_session_start.py
-test_terminal_ready.py test_trading_clock.py test_worker.py trade_policy.py
-trading_clock.py watch_entry.py windows_power.py test_releases.py test_setup_panel.py
-requirements-windows.txt VERSION TradingView-test.json demo-target.example.json
-ngrok-record-only.yml test_fixtures/planb_examples.txt QUICKSTART-2.md
-""".split()
+FILES = Path(__file__).with_name('windows-files.txt').read_text(encoding='ascii').split()
 
 
-def build(test=False):
+def build(test=False, output=None):
     version = (SOURCE / "VERSION").read_text(encoding="ascii").strip()
     assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
     compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
-    destination = ROOT / "dist/NONG-ZUUS-Setup.exe"
-    destination.parent.mkdir(exist_ok=True)
+    directory = output or ROOT / "dist"
+    destination = directory / "NONG-ZUUS-Setup.exe"
+    destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         archive = Path(tmp) / "kit.zip"
         with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED) as kit:
@@ -61,7 +44,20 @@ def build(test=False):
                         "/resource:kit.zip,payload.zip","/out:"+str(destination),"Setup.cs"],
                        cwd=tmp,check=True)
     subprocess.run([destination,"--verify"],check=True)
-    print(destination,hashlib.sha256(destination.read_bytes()).hexdigest())
+    package = directory / "NONG-ZUUS-Windows.zip"
+    launchers = ("Setup Bot.cmd", "Uninstall Bot.cmd", "installer/setup-zip.ps1", "installer/windows-files.txt")
+    with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as kit:
+        for name in launchers:
+            kit.write(ROOT / name, name)
+        for name in FILES:
+            kit.write(SOURCE / name, "mt5-screen-trader/" + name)
+    with zipfile.ZipFile(package) as kit:
+        if kit.testzip() or len(kit.namelist()) != len(FILES) + len(launchers):
+            raise ValueError("bad setup ZIP")
+    digests = [hashlib.sha256(file.read_bytes()).hexdigest() + "  " + file.name
+               for file in (destination, package)]
+    (directory / "SHA256SUMS.txt").write_text("\n".join(digests) + "\n", encoding="ascii")
+    print(*digests, sep="\n")
 
 
 if __name__ == "__main__":

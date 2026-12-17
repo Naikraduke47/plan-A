@@ -10,7 +10,32 @@ import time
 
 
 def reason_text(note):
+    note = (note or "").lower()
     for key, text in (
+        ("entry reference is required", "Alert ไม่มีราคา Entry จึงเทียบราคาไม่ได้"),
+        ("invalid quote", "ราคา MT5 หรือราคา Entry ไม่ถูกต้อง"),
+        ("wrong symbol or side", "ตรวจสัญลักษณ์และฝั่ง BUY/SELL ใน Alert"),
+        ("stale management alert", "เวลาสัญญาณไม่ตรงรอบหรือแท่ง M3"),
+        ("heartbeat expired", "ขาดการติดต่อกับตัวส่งคำสั่ง"),
+        ("unconfirmed submission", "MT5 ยังไม่ยืนยันการส่งคำสั่ง"),
+        ("connection unavailable", "เชื่อมต่อ MT5 ไม่ได้"),
+        ("terminal busy", "MT5 มีหน้าต่างอื่นเปิดค้างอยู่"),
+        ("wrong terminal", "ตรวจโปรแกรม MT5 และสิทธิ์ซื้อขายของบัญชี"),
+        ("wrong account", "บัญชีหรือเซิร์ฟเวอร์ MT5 ไม่ตรง"),
+        ("account changed", "บัญชีหรือกราฟ MT5 เปลี่ยน"),
+        ("new order did not open", "เปิดฟอร์ม New Order ใน MT5 ไม่ได้"),
+        ("order dialog", "หน้าต่างคำสั่ง MT5 ไม่ตรงที่คาดไว้"),
+        ("chart window", "ตรวจกราฟ GOLD และภาษาอังกฤษใน MT5"),
+        ("readback", "ค่าที่อ่านกลับจากฟอร์ม MT5 ไม่ตรง"),
+        ("pending conditions changed", "เงื่อนไข Pending เปลี่ยนก่อนส่ง"),
+        ("protective prices", "ราคา SL/TP ไม่ตรงขั้นราคาของโบรกเกอร์"),
+        ("tp on wrong side", "ตำแหน่ง TP ไม่สัมพันธ์กับราคาเข้า"),
+        ("invalid broker quote", "อ่านราคา Bid/Ask จาก MT5 ไม่ได้"),
+        ("service mode changed", "โหมดรับสัญญาณเปลี่ยนก่อนส่ง"),
+        ("old worker session", "สัญญาณจากรอบก่อน"),
+        ("before session", "สัญญาณเกิดก่อนเริ่มบอทรอบนี้"),
+        ("clock paused", "บอทพักส่งคำสั่งเพื่อตรวจเวลา"),
+        ("capture only", "ตัวรับบันทึกอย่างเดียว"),
         ("bar before start", "บอทเริ่มกลางแท่ง รอสัญญาณแท่งถัดไป"),
         ("duplicate PREP mixed reference", "Pending ตรงกันแต่มี Ref-ID เพียงข้อความเดียว • ตรวจ Alert"),
         ("duplicate PREP", "รับสัญญาณ Pending ซ้ำ"),
@@ -42,9 +67,32 @@ def reason_text(note):
         ("pending preflight", "โบรกเกอร์ไม่รับเงื่อนไข"),
         ("tradable", "ยังซื้อขายไม่ได้"),
     ):
-        if key in note:
+        if key.lower() in note:
             return text
     return "ตรวจเงื่อนไขใน MT5"
+
+
+# Only render the bounded numeric fields written by EntryPrice.check. Never expose a
+# raw exception, an account number, a tag or the Webhook URL through the status panel.
+_NUMBER = r"([0-9]{1,12}(?:\.[0-9]{1,12})?)"
+_CHECK = re.compile(rf"(?:^| )quote={_NUMBER} adverse_points={_NUMBER} limit={_NUMBER} "
+                    rf"spread_points={_NUMBER} entry={_NUMBER}(?: |$)")
+
+
+def price_details(note, side):
+    match = _CHECK.search(note)
+    if not match or side not in ("BUY", "SELL"):
+        return "", ""
+    quote, adverse, limit, spread, entry = map(Decimal, match.groups())
+    def number(value):
+        return format(value.normalize(), "f")
+    excess = adverse - limit
+    brief = f"เสียเปรียบ {number(adverse)}/{number(limit)} จุด"
+    if excess > 0:
+        brief += f" • เกิน {number(excess)} จุด"
+    field = "Ask" if side == "BUY" else "Bid"
+    detail = f"Entry {number(entry)} • {field} {number(quote)} • สเปรด {number(spread)} จุด"
+    return brief, detail
 
 
 OBSERVATIONS = {
@@ -78,20 +126,24 @@ class Event:
     result: str
     ticket: int = 0
     position: int = 0
+    stage: str = ""
+    status: str = ""
+    points: str = ""
+    prices: str = ""
 
     def line(self):
         return datetime.fromtimestamp(self.received).strftime("%d/%m %H:%M:%S") + "   " + self.label
 
 
-def read_events(path, account_key, *, orders_only=False):
+def read_events(path, account_key, *, orders_only=False, entry_only=False):
     if not account_key or not path.is_file():
         return []
     with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True, timeout=0.3)) as db:
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "desktop_events" not in tables:
             return []
-        if "planb_receipts" not in tables:
-            return []
+        receipts = ("planb_receipts" if "planb_receipts" in tables else
+                    "(SELECT NULL id,NULL event_json)")
         pending = ("desktop_pending" if "desktop_pending" in tables else
                    "(SELECT NULL receipt,NULL account_key,NULL status,NULL note)")
         management = ("management" if "management" in tables else
@@ -99,12 +151,16 @@ def read_events(path, account_key, *, orders_only=False):
         query = f"""SELECT e.id,e.session,e.received,coalesce(s.payload,r.event_json),
                    coalesce(s.status,p.status,m.status),coalesce(s.note,p.note,m.note,'')
                    FROM desktop_events e LEFT JOIN signals s ON s.id=e.signal_id
-                   LEFT JOIN planb_receipts r ON r.id=e.receipt
+                   LEFT JOIN {receipts} r ON r.id=e.receipt
                    LEFT JOIN {pending} p ON p.receipt=r.id AND p.account_key=e.account_key
                    LEFT JOIN {management} m ON m.receipt=r.id AND m.account_key=e.account_key
                    WHERE e.account_key=?"""
         if orders_only:
             query += " AND (s.status='filled' OR p.status='placed') ORDER BY e.id DESC LIMIT 1"
+        elif entry_only:
+            # Management and chart notifications must not displace the last entry attempt.
+            query += """ AND (s.id IS NOT NULL OR json_extract(r.event_json,'$.stage') IN ('SIGNAL','PREP'))
+                         ORDER BY e.id DESC LIMIT 1"""
         else:
             query += " ORDER BY e.id DESC LIMIT 25"
         rows = db.execute(query, (account_key,)).fetchall()
@@ -124,6 +180,15 @@ def read_events(path, account_key, *, orders_only=False):
         result = OUTCOMES.get(status, OBSERVATIONS.get(stage, "ตรวจใน MT5"))
         if status in ("skipped", "rejected"):
             result = "ข้าม • " + reason_text(note)
+        elif status == "recorded" and note:
+            result = "ไม่ได้ส่ง • " + reason_text(note)
+        elif stage == "SIGNAL" and status is None:
+            result = "บันทึกเท่านั้น • ตรวจ Signal-ID และ Sent-At"
+        points, prices = ("", "")
+        if stage == "SIGNAL" and status in ("filled","skipped","submitting","uncertain"):
+            points, prices = price_details(note, side)
+            if status == "filled" and not data.get("entry"):
+                points = "ไม่มี Entry • ไม่ได้ตรวจเพดานราคา"
         ticket = position = 0
         if status == "placed" and re.fullmatch(r"[0-9]{1,20}", note):
             ticket = int(note)
@@ -131,7 +196,8 @@ def read_events(path, account_key, *, orders_only=False):
             match = re.match(r"order=(\d+) deal=\d+ position=(\d+)\b", note)
             if match:
                 ticket, position = map(int, match.groups())
-        events.append(Event(key, session, received, label, result, ticket, position))
+        events.append(Event(key, session, received, label, result, ticket, position,
+                            stage, status or "", points, prices))
     return events
 
 

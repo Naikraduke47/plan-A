@@ -168,8 +168,11 @@ def run(state, mode, max_adverse_points=None):
                     renew_at = time.monotonic() + 4
                 signal = journal.next(mode)
                 if signal:
+                    limit = max_adverse_points
+                    if limit is None and signal.entry:
+                        limit = DEFAULT_MAX_ADVERSE_POINTS
                     process(journal, signal, mode, broker, OrderForm, stop.exists,
-                            max_adverse_points=max_adverse_points, clock_check=clock.check if clock else None)
+                            max_adverse_points=limit, clock_check=clock.check if clock else None)
                 else:
                     time.sleep(0.35)
         finally:

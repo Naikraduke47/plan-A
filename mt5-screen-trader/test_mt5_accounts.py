@@ -80,6 +80,63 @@ class Accounts(TestCase):
         self.assertFalse(picker.can_switch(self.now, result, result.rows[0]))
         self.init.assert_not_called()
 
+    def test_unbound_visible_account_is_read_only(self):
+        with patch.object(picker,"configured_target",side_effect=ValueError), \
+                patch("win32gui.GetWindowText",return_value=f"{self.old.login} - {SERVER}: Demo Account - Hedge - [GOLD,M3]"), \
+                patch.object(picker,"navigator_logins",return_value=[self.old.login,self.new.login]), \
+                patch.object(picker,"history_logins",return_value=[]):
+            listing = picker.discover(self.state)
+            self.assertEqual(listing.rows,(self.row,self.item))
+            self.assertFalse(listing.bound)
+            self.assertFalse(picker.can_switch(self.now,listing,self.item))
+            self.windows.return_value = {self.terminal:42,self.root/"other":43}
+            with self.assertRaises(picker.AccountError):
+                picker.discover(self.state)
+        self.init.assert_not_called()
+        self.login.assert_not_called()
+
+    def test_refresh_keeps_active_when_navigator_unavailable(self):
+        title = f"{self.old.login} - {SERVER}: Demo Account - Hedge - [GOLD,M3]"
+        with patch("win32gui.GetWindowText",return_value=title), \
+                patch.object(picker,"navigator_logins",side_effect=PermissionError), \
+                patch.object(picker,"history_logins",return_value=[self.new.login]):
+            listing = picker.discover(self.state)
+            self.assertEqual(listing.rows[0],self.row)
+            self.assertFalse(listing.navigator_read)
+            self.assertIn("Ctrl+N",listing.issue)
+            self.assertEqual(listing.rows[1].source,"ประวัติ MT5")
+        self.login.assert_not_called()
+
+    def test_different_installation_or_server_does_not_authenticate(self):
+        with patch("win32gui.GetWindowText",return_value="333 - Other: Demo Account - Hedge - [GOLD,M3]"), \
+                patch.object(picker,"navigator_logins",return_value=[self.new.login]), \
+                patch.object(picker,"history_logins",return_value=[]):
+            listing = picker.discover(self.state)
+            self.assertFalse(listing.identity)
+            self.assertIn("เซิร์ฟเวอร์",listing.issue)
+            self.windows.return_value = {self.root/"other":12}
+            listing = picker.discover(self.state)
+            self.assertIn("คนละตัว",listing.issue)
+            self.assertFalse(listing.identity)
+        self.init.assert_not_called()
+
+    def test_unreadable_history_does_not_hide_active_or_navigator(self):
+        with patch("win32gui.GetWindowText",return_value=f"{self.old.login} - {SERVER}: Demo Account - Hedge - [GOLD,M3]"), \
+                patch.object(picker,"navigator_logins",return_value=[self.old.login,self.new.login]), \
+                patch.object(picker,"history_logins",side_effect=PermissionError):
+            listing = picker.discover(self.state)
+            self.assertTrue(listing.navigator_read)
+            self.assertEqual(listing.rows, (self.row, self.item))
+
+    def test_account_changes_while_scanning_discard_results(self):
+        with patch("win32gui.GetWindowText",side_effect=[
+                f"{n} - {SERVER}: Demo Account - Hedge - [GOLD,M3]" for n in (123456,123457)]), \
+                patch.object(picker,"navigator_logins",return_value=[123456]), \
+                patch.object(picker,"history_logins",return_value=[]):
+            with self.assertRaises(picker.AccountError):
+                picker.discover(self.state)
+        self.login.assert_not_called()
+
     def test_management_permissions_are_checked_only_on_same_idle_account(self):
         with patch("first_run.inspect_connected_account",return_value=self.old) as inspect:
             self.assertTrue(picker.check_management(self.state,self.old.identity))

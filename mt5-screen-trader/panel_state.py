@@ -6,7 +6,8 @@ from pathlib import Path
 import re
 import subprocess
 import time
-from activity import OBSERVATIONS, OUTCOMES
+from activity import OBSERVATIONS, OUTCOMES, reason_text
+from entry_price import DEFAULT_MAX_ADVERSE_POINTS
 from bot_status import summary
 from releases import VERSION, check_version
 
@@ -91,6 +92,69 @@ def counts(s):
     if isinstance(owners, (tuple,list)) and len(owners) == 2:
         return text + f"\nบอท {owners[0]} ไม้     มือ {owners[1]} ไม้"
     return text
+
+
+MARKET_RULE = f"Market • ยอมเสียราคาได้ไม่เกิน {DEFAULT_MAX_ADVERSE_POINTS:f} จุดจาก Entry"
+
+
+def entry_result(event, proof=None):
+    """An observation on TradingView is not evidence of a broker fill."""
+    if event.status in ("skipped", "rejected"):
+        reason = event.result.removeprefix("ข้าม • ")
+        if event.points and reason == "ราคาเกินระยะที่กำหนด":
+            reason = "ราคาเกินเกณฑ์"
+        return "ไม่เข้าไม้ • " + reason
+    if event.status in ("uncertain", "reviewed", "owner_reviewed"):
+        return "ยังยืนยันไม่ได้ • ตรวจ History ใน MT5 ห้ามส่งซ้ำ"
+    if event.status == "filled":
+        return {"open": "เข้าไม้แล้ว • ยังเปิดอยู่", "closed": "เข้าไม้แล้ว • ปิดแล้ว"}.get(
+            proof, "เข้าไม้แล้ว • ยืนยันดีลใน MT5")
+    if event.status == "placed":
+        return {"open": "เข้าไม้แล้ว • ยังเปิดอยู่", "closed": "เข้าไม้แล้ว • ปิดแล้ว",
+                "waiting": "วาง Pending แล้ว • รอราคา", "expired": "ไม่เข้าไม้ • Pending หมดอายุ",
+                "failed": "ไม่เข้าไม้ • โบรกเกอร์ปฏิเสธ", "canceled": "Pending ถูกยกเลิก",
+                "partial": "จับคู่บางส่วน • ตรวจ MT5"}.get(proof, "วาง Pending แล้ว • ตรวจผลใน MT5")
+    if event.stage == "SIGNAL" and event.status in ("", "recorded"):
+        return "ไม่เข้าไม้ • " + event.result.removeprefix("ไม่ได้ส่ง • ")
+    return event.result
+
+
+def latest_entry(s):
+    if not s.terminal.identity or s.terminal.issue:
+        return ""
+    if s.events is None:
+        return "อ่านประวัติไม่ได้ • ตรวจ MT5"
+    event = s.entry
+    if not event:
+        return "ยังไม่มีสัญญาณเข้าไม้" if s.mode == "running" else "ยังไม่มีประวัติสัญญาณเข้าไม้"
+    active = s.mode in ("running", "clock-paused")
+    if active and event.session != s.session:
+        return "ยังไม่มีสัญญาณเข้าไม้ในรอบนี้"
+    stamp = datetime.fromtimestamp(event.received).strftime("%H:%M:%S" if active else "%d/%m %H:%M:%S")
+    proof = s.details.get("latest")
+    # Never label a position as currently open using a stopped or stale snapshot.
+    state = (proof[1] if s.mode == "running" and proof and proof[0] == event.key and counts(s) else None)
+    result = entry_result(event, state)
+    if event.status in ("queued", "preparing", "submitting") and s.mode in ("review", "stopped"):
+        result = "ผลยังไม่ยืนยัน • ตรวจ Trade และ History"
+    return "\n".join(filter(None, (stamp + "   " + event.label, result, event.points)))
+
+
+def system_issue(s, clock, tunnel):
+    if s.terminal.issue:
+        return s.terminal.issue
+    if s.mode == "review" and s.details.get("reason"):
+        return reason_text(s.details["reason"])
+    if s.mode == "clock-paused" or clock and clock[0] == 2:
+        return "ตรวจเวลา Windows และอินเทอร์เน็ต"
+    if s.mode == "running":
+        if s.health != ("live" if s.terminal.real else "demo"):
+            return "โหมดตัวรับในเครื่องไม่ตรงกับบัญชี"
+        if tunnel not in (None, "ready"):
+            return {"url-changed": "Webhook URL เปลี่ยน • ตรวจ TradingView",
+                    "url-not-saved": "ไม่พบ URL ที่บันทึกไว้ • ตรวจการตั้งค่า"}.get(
+                        tunnel, "ติดต่อ Webhook ไม่ได้ • ตรวจ ngrok และอินเทอร์เน็ต")
+    return ""
 
 
 def last_order(s):

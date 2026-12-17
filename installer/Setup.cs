@@ -17,7 +17,9 @@ class Setup {
             stream.Position = 0;
             using(var zip = new ZipArchive(stream, ZipArchiveMode.Read)) {
                 foreach(string name in new [] {"setup-assistant.ps1","setup_panel.py","mt5_accounts.py","bot_status.py",
-                        "setup-windows.ps1","requirements-windows.txt","trade_policy.py","VERSION"}) {
+                        "setup-windows.ps1","requirements-windows.txt","trade_policy.py","VERSION",
+                        "guided_setup.py","self_service.py","preview_orders.py","agent_demo.py",
+                        "windows_demo.py","uninstall.ps1"}) {
                     if(zip.GetEntry(name)==null) throw new InvalidDataException(name);
                 }
                 foreach(var entry in zip.Entries) {
@@ -54,7 +56,8 @@ class Setup {
                 }
                 if(MessageBox.Show("ติดตั้งสำหรับผู้ใช้ Windows คนนี้หรือไม่?\n\n"+
                     "ตรวจและเตรียม Python 3.14, ไลบรารี และ ngrok ผ่านอินเทอร์เน็ต\n"+
-                    "สร้างไอคอนบน Desktop จากนั้นเปิดหน้าตั้งค่า\n"+
+                    "สร้างไอคอน NONG ZUUS. หนึ่งไอคอน แล้วเปิดคู่มือตั้งค่า 7 ขั้น\n"+
+                    "ติดตั้งซ้ำเพื่อซ่อมได้โดยเก็บบัญชีและการตั้งค่าเดิม\n"+
                     "เจ้าของติดตั้ง MT5 และ Chrome และเข้าสู่ระบบเอง บอทยังหยุดอยู่",
                     Title,MessageBoxButtons.OKCancel,MessageBoxIcon.None,MessageBoxDefaultButton.Button2)
                     !=DialogResult.OK) return 0;
