@@ -7,13 +7,9 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch, Mock
 
-# PowerShell, Tk and w32tm belong to the Windows frontend only.
-WINDOWS_ONLY = {
-    "test_switch_during_review_does_not_start_new_account",
-    "test_no_order_on_shortcut_launch_or_refresh",
-    "test_offline_shortcut_migration_preserves_unrelated_links",
-    "test_windows_sample_and_unavailable_reply",
-}
+# These four integration tests execute PowerShell. The Mac equivalents
+# are test_updates, test_panel_mac and test_bridge.
+WINDOWS_ONLY = {"test_offline_shortcut_migration_preserves_unrelated_links"}
 
 
 def portable(suite):
@@ -25,22 +21,26 @@ def portable(suite):
 
 
 def main():
-    # windows_demo is imported by the Windows logic tests only. Its mocked
-    # trade_table must never try to construct a real Windows UI wrapper.
-    with patch.dict(sys.modules, {"pywinauto.controls.common_controls":
-                    SimpleNamespace(ListViewWrapper=Mock(side_effect=AssertionError("native Windows UI")))}), TemporaryDirectory() as temp:
+    # No Tk widgets or pywinauto controls are constructed in these unit tests.
+    imports = {
+        "tkinter": SimpleNamespace(Frame=object, ttk=Mock(), messagebox=Mock()),
+        "tkinter.scrolledtext": SimpleNamespace(ScrolledText=Mock()),
+        "pywinauto.controls.common_controls": SimpleNamespace(
+            ListViewWrapper=Mock(side_effect=AssertionError("native Windows UI"))),
+    }
+    with patch.dict(sys.modules, imports), TemporaryDirectory() as temp:
         os.environ["LOCALAPPDATA"] = temp
+        import test_setup_panel
+        from test_trading_clock import ClockTests
+        # Test the Windows adapter with simulated inputs and the Mac adapter
+        # separately. The Windows time test replaces subprocess.run.
+        windows = patch.dict(os.environ, NONG_ZUUS_MAC="0")
+        windows(test_setup_panel.DemoCloseTests)
+        ClockTests.test_windows_sample_and_unavailable_reply = windows(
+            ClockTests.test_windows_sample_and_unavailable_reply)
         tests = unittest.TestSuite()
         for path in Path("mt5-screen-trader").glob("test_*.py"):
-            # Setup logic has no need to instantiate Tk controls. Stub imports only.
-            if path.stem == "test_setup_panel":
-                tk = SimpleNamespace(Frame=object, ttk=Mock(), messagebox=Mock())
-                with patch.dict(sys.modules, tkinter=tk):
-                    import test_setup_panel
-                    # Windows-only close tests use the Windows GuidedClose protocol.
-                    patch.dict(os.environ, NONG_ZUUS_MAC="0")(test_setup_panel.DemoCloseTests)
-                    tests.addTests(unittest.defaultTestLoader.loadTestsFromModule(test_setup_panel))
-            elif path.stem != "test_first_run_button":
+            if path.stem != "test_first_run_button":
                 tests.addTests(portable(unittest.defaultTestLoader.loadTestsFromName(path.stem)))
         tests.addTests(unittest.defaultTestLoader.loadTestsFromNames(["test_bridge", "test_mac_accounts", "test_guided_mac"]))
         result = unittest.TextTestRunner().run(tests)

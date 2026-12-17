@@ -278,3 +278,35 @@ class Guided(unittest.TestCase):
         self.assertEqual(Journal(sandbox/"alerts.sqlite3").recent()[0]["status"],"filled")
         with self.assertRaisesRegex(ValueError,"already used"):
             agent.run(probe,expected_identity=target.identity,guided=self.guided)
+
+    def test_diagnostics_split_api_flat_and_price_without_secrets(self):
+        terminal=Obj(real=False,issue="",identity=ID,account="secret")
+        s=Obj(mode="stopped",stop_set=True,health="offline",terminal=terminal,details={})
+        data=dict(mac=True,token=True,ngrok=True,version=service.VERSION)
+        with patch("mac_service.bot_status.inspect_state",return_value=s), \
+                patch("mac_service.bot_status.clock_status",return_value=(1,"secret")), \
+                patch("mac_service.terminal_checks",return_value=(True,False,False)):
+            report=service.diagnose(self.state,ID,data,False)
+        rows={r[0]:r[1] for r in report["rows"]}
+        self.assertEqual(rows["ราคา GOLD"],"ผ่าน")
+        self.assertEqual(rows["เดโม"],"รอ")
+        self.assertEqual(rows["จัดการไม้"],"รอ")
+        self.assertNotIn(ID,str(report["rows"]))
+        self.assertNotIn("secret",str(report["rows"]))
+        self.assertIn("system",service.progress(self.state,ID)["fresh"])
+
+    def test_mac_clock_valid_echo_wrong_echo_and_delay(self):
+        import wine_clock
+        with patch("wine_clock.socket.socket") as socket,patch("wine_clock.time.time") as clock:
+            client=socket.return_value.__enter__.return_value
+            def reply(length):
+                stamp=client.send.call_args.args[0][-8:]
+                return bytes([36,2])+bytes(22)+stamp*3
+            client.recv.side_effect=reply
+            clock.side_effect=[1000,1000,1000,1002,1000,1000]
+            self.assertAlmostEqual(wine_clock.sample(),0)
+            with self.assertRaises(ValueError):
+                wine_clock.sample()
+            client.recv.side_effect=lambda _:bytes(48)
+            with self.assertRaises(ValueError):
+                wine_clock.sample()
