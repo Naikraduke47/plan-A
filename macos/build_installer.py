@@ -4,7 +4,6 @@ from tempfile import TemporaryDirectory
 import argparse
 import hashlib
 import plistlib
-import shutil
 import subprocess
 
 from runtime import ROOT
@@ -20,28 +19,15 @@ def run(*args):
 def payload(destination):
     # Only tracked application sources. Never package the checkout or its local data.
     tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode().split("\0")
-    files = ["Setup Bot.command", "macos/README.md", "macos/requirements.txt",
-             "mt5-screen-trader/VERSION", "mt5-screen-trader/ngrok-record-only.yml",
-             "mt5-screen-trader/demo-target.example.json", "mt5-screen-trader/TradingView-test.json"]
-    for name in tracked:
-        path = Path(name)
-        if (path.parent.as_posix() in {"macos", "mt5-screen-trader"} and path.suffix == ".py"
-                and path.name != "check.py" and not path.name.startswith(("test", "package_", "build_"))):
-            files.append(name)
-    for required in ("install", "panel", "updates", "runtime", "bridge", "setup", "wine_profile", "wine_navigator", "mac_accounts", "account_table"):
-        if f"macos/{required}.py" not in files:
-            raise ValueError("stage all installer sources before building")
-    if "mt5-screen-trader/mt5_accounts.py" not in files:
-        raise ValueError("missing shared account rules")
-    for name in files:
-        src = ROOT / name
-        if src.is_symlink() or not src.is_file():
-            raise ValueError(name)
-        dst = destination / name
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(src, dst)
-        if name.endswith(".command"):
-            dst.chmod(0o755)
+    import distribution
+    files = distribution.payload(ROOT)
+    if set(files) - set(tracked):
+        raise ValueError("stage all application files before building")
+    expected = {name for name in tracked if Path(name).parent.as_posix() in ("macos","mt5-screen-trader")
+                and name.endswith(".py") and not Path(name).name.startswith(("test","package_","build_","check.py"))}
+    if expected - set(files):
+        raise ValueError("update macos/payload.txt for " + str(expected - set(files)))
+    distribution.copy_payload(ROOT, destination)
 
 
 def build(directory, identity=None, profile=None):

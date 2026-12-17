@@ -4,6 +4,8 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch, Mock
 
 # PowerShell, Tk and w32tm belong to the Windows frontend only.
 WINDOWS_ONLY = {
@@ -23,14 +25,24 @@ def portable(suite):
 
 
 def main():
-    with TemporaryDirectory() as temp:
+    # windows_demo is imported by the Windows logic tests only. Its mocked
+    # trade_table must never try to construct a real Windows UI wrapper.
+    with patch.dict(sys.modules, {"pywinauto.controls.common_controls":
+                    SimpleNamespace(ListViewWrapper=Mock(side_effect=AssertionError("native Windows UI")))}), TemporaryDirectory() as temp:
         os.environ["LOCALAPPDATA"] = temp
         tests = unittest.TestSuite()
         for path in Path("mt5-screen-trader").glob("test_*.py"):
-            # The embedded interpreter has no Tk for the Windows setup dialogs.
-            if path.stem not in {"test_first_run_button", "test_setup_panel"}:
+            # Setup logic has no need to instantiate Tk controls. Stub imports only.
+            if path.stem == "test_setup_panel":
+                tk = SimpleNamespace(Frame=object, ttk=Mock(), messagebox=Mock())
+                with patch.dict(sys.modules, tkinter=tk):
+                    import test_setup_panel
+                    # Windows-only close tests use the Windows GuidedClose protocol.
+                    patch.dict(os.environ, NONG_ZUUS_MAC="0")(test_setup_panel.DemoCloseTests)
+                    tests.addTests(unittest.defaultTestLoader.loadTestsFromModule(test_setup_panel))
+            elif path.stem != "test_first_run_button":
                 tests.addTests(portable(unittest.defaultTestLoader.loadTestsFromName(path.stem)))
-        tests.addTests(unittest.defaultTestLoader.loadTestsFromNames(["test_bridge", "test_mac_accounts"]))
+        tests.addTests(unittest.defaultTestLoader.loadTestsFromNames(["test_bridge", "test_mac_accounts", "test_guided_mac"]))
         result = unittest.TextTestRunner().run(tests)
         return int(not result.wasSuccessful())
 

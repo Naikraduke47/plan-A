@@ -1,8 +1,6 @@
 """Private stdin/stdout bridge. Only the shared TradingView WSGI app listens on TCP."""
-from contextlib import redirect_stdout
 from contextlib import closing
 import sqlite3
-import io
 import json
 import os
 import re
@@ -13,6 +11,9 @@ import time
 
 from mac_accounts import Picker, AccountError, UNKNOWN
 import bot_status
+from activity import reason_text
+import mac_service as setup
+from timed_demo import TimedDemo
 import first_run
 import mt5_worker
 import panel_state
@@ -63,7 +64,9 @@ class Bridge:
         self.last_poll = time.time()
         self.clock = None
         self.failure = ""
-        self.test_id = ""
+        self.test_id = self.test_identity = ""
+        self.demo = None
+        self.tunnel = None
         self.since = 0
         self.managing = False
         self.picker = Picker(STATE)
@@ -73,6 +76,19 @@ class Bridge:
         with mt5_worker.worker_lock(STATE):
             STOP.touch()
         threading.Thread(target=self.monitor, daemon=True).start()
+        threading.Thread(target=self.watch_tunnel, daemon=True).start()
+
+    def watch_tunnel(self):
+        while not self.closed.wait(4):
+            if self.address and self.serving:
+                try:
+                    s = bot_status.inspect_state(STATE)
+                    self.tunnel = receiver.check_tunnel(STATE, mode=s.health)
+                except Exception:
+                    self.tunnel = "unavailable"
+                demo = self.demo
+                if demo and self.tunnel != "ready":
+                    demo.command(demo.key, demo.identity, "cancel_demo")
 
     def monitor(self):
         refresh = 0
@@ -102,7 +118,17 @@ class Bridge:
     def status(self):
         self.last_poll = time.time()
         s = bot_status.inspect_state(STATE)
+        identity = s.terminal.identity
+        if self.test_id and (self.test_identity != identity or self.tunnel in ("url-changed","url-not-saved","unavailable")
+                             or not 0 <= time.time() - self.since <= 1800):
+            self.test_id = ""
         test = receipt(DB, self.test_id, self.since) if self.serving and not self.worker else ""
+        h = setup.History(STATE, identity)
+        if test and h.times.get("test", 0) < int(self.since):
+            h.save(("test",))
+        issue = panel_state.system_issue(s, self.clock, self.tunnel).replace("Windows","Mac")
+        if self.tunnel == "url-changed":
+            issue = "Webhook URL เปลี่ยน • ตรวจ TradingView ก่อนเริ่มใหม่"
         active = bool(self.worker and self.worker.is_alive())
         mode = s.mode
         stale = self.picker.invalidate(s.terminal.identity)
@@ -111,10 +137,13 @@ class Bridge:
                     real=s.terminal.real, identity=s.terminal.identity, health=s.health,
                     bound=s.rows["บัญชีที่ตั้งไว้"][0] == 1, configured=s.configured, clock=self.clock,
                     counts=panel_state.counts(s), last=panel_state.last_order(s),
-                    events=[e.line() + "   " + e.result for e in s.events or ()],
+                    entry=panel_state.latest_entry(s), system_issue=issue,
+                    entry_prices=s.entry.prices if s.entry and (not active or s.entry.session == s.session) else "",
+                    progress=setup.progress(STATE, identity), demo=self.demo.view() if self.demo else None,
+                    events=[" • ".join(filter(None, (e.line(), e.result, e.points, e.prices))) for e in s.events or ()],
                     test=test, test_id=self.test_id, managing=self.managing and active,
                     challenge=self.challenge, failure=self.failure,
-                    help=panel_state.help_text(s, self.clock, None))
+                    help=panel_state.help_text(s, self.clock, self.tunnel).replace("Windows","Mac"))
 
     def receive(self):
         from waitress import create_server
@@ -139,6 +168,7 @@ class Bridge:
         if not URL.exists() or URL.read_text(encoding="utf-8") != url:
             raise ValueError("Webhook เปลี่ยน กรุณาตรวจ ngrok และ URL เดิมก่อนเริ่ม")
         self.address = public
+        self.tunnel = "ready"
 
     def start(self, identity, manage=False):
         if type(manage) is not bool:
@@ -152,6 +182,7 @@ class Bridge:
             raise ValueError("ตรวจบัญชี เวลา และ Webhook ก่อนเริ่ม")
         if self.check_required or s.details.get("management_review"):
             raise ValueError("กดตรวจสอบบัญชี MT5 และตรวจผลค้างก่อนเริ่ม")
+        setup.prestart(STATE, identity, "record-only")
         allowed = check_account(identity)
         if manage and not allowed:
             raise ValueError("MT5 API ไม่อนุญาตให้จัดการคำสั่ง กรุณาตรวจสิทธิ์หรือนำเครื่องหมายถูกออก")
@@ -166,7 +197,7 @@ class Bridge:
             try:
                 mt5_worker.run_desktop(STATE, sid, confirm=self.confirm, manage=manage)
             except Exception as exc:
-                self.failure = str(exc) if isinstance(exc, (ValueError, RuntimeError)) else "ตรวจสถานะ MT5"
+                self.failure = reason_text(str(exc)).replace("Windows","Mac")
             finally:
                 STOP.touch()
 
@@ -177,6 +208,35 @@ class Bridge:
         action = msg["action"]
         if action == "status":
             return self.status()
+        if self.demo:
+            if action in ("close_demo","cancel_demo"):
+                self.demo.command(msg.get("key"), msg.get("identity"), action)
+                return
+            if action == "stop":
+                self.demo.command(self.demo.key, self.demo.identity, "cancel_demo")
+                return
+            raise ValueError("ตรวจ Trade และ History แล้วปิดตัวรับทดสอบก่อน")
+        if action == "diagnose" and not self.worker:
+            valid = bool(self.test_id and self.test_identity == msg["identity"]
+                         and 0 <= time.time() - self.since <= 1800 and receipt(DB, self.test_id, self.since))
+            return setup.diagnose(STATE, msg["identity"], msg["native"], valid)
+        if action == "skip_demo" and not self.worker:
+            h = setup.History(STATE, msg["identity"])
+            if not h.save(("skip",), ("demo",)):
+                raise ValueError("บันทึกผลไม่ได้ ให้ตรวจบัญชีก่อน")
+            return "ข้ามเดโม • ยังไม่ผ่านการทดสอบส่งคำสั่ง"
+        if action == "demo_once" and self.serving and not self.worker:
+            identity = msg["identity"]
+            if (msg.get("confirmed") is not True or not self.test_id or msg.get("test_id") != self.test_id
+                    or self.test_identity != identity or not 0 <= time.time() - self.since <= 1800
+                    or not receipt(DB, self.test_id, self.since) or receiver.check_tunnel(STATE) != "ready"):
+                raise ValueError("ตรวจ TEST รอบนี้และ URL ก่อน • ห้ามส่งซ้ำเมื่อไม่ทราบผล")
+            setup.prestart(STATE, identity, "record-only", demo=True)
+            self.link(self.address, False)
+            self.demo = TimedDemo(STATE, identity, self.test_id)
+            self.test_id = ""
+            self.demo.thread.start()
+            return self.demo.key
         if action in ("list_accounts", "switch_account"):
             if self.serving or self.worker or self.challenge:
                 self.picker.clear()
@@ -214,21 +274,17 @@ class Bridge:
                 if screen.issue or screen.real or screen.identity != target.identity:
                     raise ValueError(screen.issue or "ตรวจบัญชีเดโมอีกครั้ง")
                 first_run.save_confirmed_demo(target)
+                setup.History(STATE, target.identity).save(("bound",))
                 return "bound"
-        if action == "preview" and not self.serving:
-            from preview_orders import run, mt5
-            try:
-                with redirect_stdout(io.StringIO()):
-                    run("all")
-                return "ผ่านทั้ง 4 ฟอร์ม ไม่มีออเดอร์หรือดีลใหม่"
-            finally:
-                mt5.shutdown()
+        if action == "preview" and not self.serving and not self.worker:
+            return setup.preview(STATE, msg["identity"], msg["kind"])
         if action == "receive":
             self.receive()
         elif action == "link":
             save = msg.get("save") is True
             self.link(msg["public"], save)
             if save:
+                self.test_identity = bot_status.inspect_state(STATE).terminal.identity
                 self.since = time.time()
                 self.test_id = f"tv-test-{secrets.randbits(96):029d}"
                 return self.test_id
@@ -246,6 +302,9 @@ class Bridge:
 
     def close(self):
         self.closed.set()
+        if self.demo:
+            self.demo.command(self.demo.key, self.demo.identity, "cancel_demo")
+            self.demo.thread.join()
         STOP.touch()
         if self.worker:
             self.worker.join()
@@ -270,9 +329,11 @@ def main():
             try:
                 reply = dict(result=bridge.handle(msg))
             except Exception as exc:
-                error = str(exc) if isinstance(exc, (ValueError, RuntimeError)) else type(exc).__name__
+                error = str(exc) if isinstance(exc, (ValueError, RuntimeError)) else ""
+                if not re.search("[ก-๙]", error) or re.search(r"https?://|[A-Za-z]:\\|[0-9]{7,}", error):
+                    error = "ตรวจบัญชี สถานะ MT5 และการเชื่อมต่อก่อนทำต่อ"
                 reply = dict(error=error)
-            print(json.dumps(dict(action=msg["action"], request=msg.get("request"), **reply)), flush=True)
+            print(json.dumps(dict(action=msg["action"], request=msg.get("request"), **reply)), flush=True, file=sys.__stdout__)
     finally:
         bridge.close()
 

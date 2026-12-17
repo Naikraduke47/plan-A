@@ -15,7 +15,8 @@ class SessionTests(unittest.TestCase):
                                          SESSION=directory / "session", URL=directory / "url"))
         bridge.STOP.touch()
         self.b = object.__new__(Bridge)
-        self.b.worker = None
+        self.b.worker = self.b.demo = None
+        self.enterContext(patch("bridge.setup.prestart"))
         self.b.closed = bridge.threading.Event()
         self.b.check_required = False
         self.check = self.enterContext(patch("bridge.check_account", return_value=True))

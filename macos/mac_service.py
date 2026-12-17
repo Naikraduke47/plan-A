@@ -1,0 +1,129 @@
+"""Wine-side setup operations. Return fixed descriptions, never terminal data."""
+from contextlib import redirect_stdout
+import io
+import os
+import sys
+import time
+
+import bot_status
+import receiver
+from mt5_accounts import configured_target, terminal_windows
+from self_service import FORMS, Progress, stopped, terminal_checks, failure
+from mt5_screen import ensure, mt5
+from releases import VERSION
+
+
+class History(Progress):
+    keys = (*Progress.keys, "bound", "price", "ngrok", "checked", "connected")
+
+
+def progress(state, identity):
+    h = History(state, identity)
+    return dict(times=h.times, fresh=[key for key in h.keys if h.recent(key)],
+                count=sum(h.recent(f) for f in FORMS), version=VERSION)
+
+
+def guard(state, identity, health, demo=False):
+    s = bot_status.inspect_state(state)
+    ensure(stopped(s, identity, health) and not s.details.get("management_review")
+           and not (demo and s.terminal.real), "ตรวจบัญชีเดิม กราฟ GOLD และสถานะหยุดอีกครั้ง")
+    return s
+
+
+def diagnose(state, identity, native, probe_ok):
+    s = bot_status.inspect_state(state)
+    ensure(identity == s.terminal.identity, "บัญชีเปลี่ยน กดตรวจระบบอีกครั้ง")
+    rows = []
+    def add(title, ok, good, remedy, page, waiting=False):
+        rows.append([title, "ผ่าน" if ok else "รอ" if waiting else "ต้องแก้",
+                     good if ok else remedy, page])
+
+    add("Mac", native.get("mac"), "แพ็กเกจพร้อม", "ซ่อมการติดตั้ง Mac", "update")
+    wine = (sys.version_info[:2] == (3,14) and sys.maxsize > 2**32
+            and os.environ.get("NONG_ZUUS_MAC") == "1")
+    add("Wine", wine, "ตัวเชื่อมตอบกลับ", "ตรวจ MetaTrader 5 และ Wine", "account")
+    clock = bot_status.clock_status()[0] == 1
+    add("เวลา", clock, "ตรงเวลา", "เปิดวันเวลาอัตโนมัติใน Mac", "time")
+    read = None
+    if s.health in ("offline","record-only") and stopped(s, identity, s.health):
+        try:
+            read = terminal_checks(state, s)
+        except Exception:
+            pass
+    live, flat, api = read or (False, False, False)
+    add("MT5", read is not None, "CastleMarket • Hedging • GOLD", "ตรวจล็อกอิน ภาษาอังกฤษ กราฟ และสิทธิ์เทรด", "account")
+    add("สถานะบอท", s.mode=="stopped" and s.stop_set and not s.details.get("management_review"),
+        "หยุดอยู่", "หยุดบอทและตรวจผลค้างใน MT5", "account")
+    add("ราคา GOLD", live, "ได้รับ Bid/Ask ใหม่", "รอตลาดเปิดและราคาใหม่", "account", True)
+    add("เดโม", flat, "ว่างทุกสัญลักษณ์", "ใช้เดโมว่างเพื่อซ้อมเท่านั้น", "forms", True)
+    add("จัดการไม้", api, "อนุญาต API", "เสริมเท่านั้น • จัดการเองได้", "account", True)
+    add("ngrok", native.get("ngrok"), "ติดตั้งแล้ว", "ซ่อมด้วยตัวติดตั้ง Mac", "update")
+    add("โทเคน", native.get("token"), "พบการตั้งค่า", "ตั้งค่า ngrok ใน Keychain", "tv", True)
+    recording = s.health == "record-only"
+    linked = receiver.check_tunnel(state) if recording else "offline"
+    add("ตัวรับ", recording, "บันทึกเท่านั้น", "ปิดอยู่" if s.health=="offline" else "ตรวจพอร์ต 8765", "tv", not recording and s.health=="offline")
+    add("อุโมงค์", linked in ("ready","url-changed","url-not-saved"), "เชื่อมต่อแล้ว",
+        "ตรวจ ngrok และพอร์ต 4040", "tv", not recording)
+    add("Webhook", linked=="ready", "ตรงกับค่าที่บันทึก", "ตรวจ URL เดิมใน TradingView", "tv", not recording)
+    add("TEST", probe_ok and linked=="ready", "รับรอบนี้แล้ว", "เทียบ Alert Log กับรหัสรอบนี้", "tv", True)
+    add("รุ่นแอป", native.get("version") == VERSION, VERSION, "ตรวจรุ่น Mac", "update")
+    after = bot_status.inspect_state(state)
+    ensure(after.terminal.identity == identity and after.health == s.health and after.mode == s.mode,
+           "สถานะเปลี่ยน กดตรวจระบบอีกครั้ง")
+    success = [k for k, ok in (("checked",True),("bound",bool(identity) and not s.terminal.issue),("price",live),
+               ("ngrok", native.get("token") and native.get("ngrok")), ("connected",linked=="ready"),
+               ("system",live and clock and wine and native.get("mac") and native.get("ngrok")
+                and native.get("token") and native.get("version")==VERSION)) if ok]
+    History(state, identity).save(success, ("system","price","ngrok","connected"))
+    return dict(rows=rows, checked=time.time(), identity=identity)
+
+
+def preview(state, identity, kind):
+    import preview_orders
+    kinds = {"all":FORMS, "market":FORMS[:2], "pending":FORMS[2:],
+             **{f.lower().replace(" ","-"):(f,) for f in FORMS}}
+    ensure(kind in kinds, "เลือกแบบฟอร์มอีกครั้ง")
+    guard(state, identity, "offline", True)
+    h = History(state, identity)
+    ensure(h.save(clear=kinds[kind]), "บันทึกสถานะการซ้อมไม่ได้")
+    done = []
+    def check(label):
+        guard(state, identity, "offline", True)
+        ensure(label == kinds[kind][len(done)], "wrong preview form")
+    def passed(label):
+        check(label)
+        ensure(h.save((label,)), "บันทึกการซ้อมไม่ได้")
+        done.append(label)
+    try:
+        with redirect_stdout(io.StringIO()):
+            preview_orders.run(kind, expected_identity=identity, on_pass=passed, before_form=check)
+        ensure(tuple(done) == kinds[kind], "incomplete preview")
+        return "ผ่าน " + ", ".join(done) + " • ไม่มีออเดอร์หรือดีลใหม่"
+    except Exception as exc:
+        reason = failure(str(exc)).replace("Windows","Mac")
+        if "Option" in str(exc):
+            reason = "ปล่อยปุ่ม Option ใน MT5"
+        raise ValueError(f"ตรวจครบ {len(done)}/{len(kinds[kind])} • {reason}") from None
+    finally:
+        mt5.shutdown()
+
+
+def demo_chart(state, identity):
+    import win32gui
+    target = configured_target(state)
+    windows = terminal_windows()
+    hwnd = windows.get(target.terminal)
+    ensure(target.identity == identity and target.account_type == "demo" and len(windows) == 1
+           and hwnd and "[GOLD,M3]" in win32gui.GetWindowText(hwnd),
+           "เลือกเดโมที่ผูกครั้งแรก เปิด MT5 ตัวเดียวและกราฟ GOLD M3")
+
+
+def prestart(state, identity, health, demo=False):
+    s = guard(state, identity, health, demo)
+    ensure(bot_status.clock_status()[0] == 1, "ตรวจเวลา Mac อีกครั้ง")
+    live, flat, _ = terminal_checks(state, s)
+    ensure(live, "รอราคา GOLD ใหม่แล้วตรวจอีกครั้ง")
+    if demo:
+        demo_chart(state, identity)
+        ensure(flat and History(state,identity).rehearsed(),
+               "ใช้เดโมที่ผูกครั้งแรก Trade ว่าง และซ้อม 4/4 ภายใน 24 ชั่วโมง")

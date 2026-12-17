@@ -48,7 +48,7 @@ class PanelTest(unittest.TestCase):
     def test_v2_tabs_and_account_control(self):
         p = self.p
         p.render()
-        self.assertEqual([p.tabs.tabText(i) for i in range(3)], ["บัญชี MT5", "TradingView", "อัปเดต"])
+        self.assertEqual([p.tabs.tabText(i) for i in range(4)], ["เริ่มที่นี่", "บัญชี MT5", "TradingView", "อัปเดต"])
         self.assertEqual(p.bind.text(), "ตรวจสอบบัญชี MT5")
         self.assertFalse(p.manage.isEnabled())
         p.bind_demo()
@@ -58,6 +58,7 @@ class PanelTest(unittest.TestCase):
     def test_permission_for_one_launch_only(self):
         p = self.p
         p.state["configured"] = True
+        p.state["progress"] = dict(fresh=["system","BUY","SELL","BUY STOP","SELL STOP"])
         p.api_identity, p.api_ready = "key", True
         p.render()
         p.manage.setChecked(True)
@@ -118,7 +119,7 @@ class PanelTest(unittest.TestCase):
         p.state.update(configured=True, stop_set=True)
         p.render()
         table = p.picker
-        table.refresh.click()
+        p.wizard.account()
         self.assertTrue(table.busy)
         rows = [dict(label="เดโม ••••1234", source="ใช้งานอยู่", suffix="1234", token="", collision=False),
                 dict(label="ยังไม่ทราบประเภท ••••8888", source="Navigator", suffix="8888",
@@ -229,6 +230,62 @@ class PanelTest(unittest.TestCase):
         scroll.ensureWidgetVisible(t.switch)
         self.assertTrue(t.switch.isVisible() and p.start.isVisible())
         p.hide()
+
+
+    def test_wizard_partial_steps_skip_and_cancel_start(self):
+        p = self.p
+        p.state.update(configured=True, progress=dict(times=dict(skip=123), count=1, fresh=["BUY"]))
+        p.render()
+        self.assertEqual(len(p.wizard.history),7)
+        self.assertIn("ข้าม",p.wizard.history[-1][1].text())
+        self.assertIn("✓",p.forms[0].text())
+        p.wizard.skip.click()
+        p.send.assert_called_once_with("skip_demo",identity="key")
+        with patch("panel.question",return_value=False), patch("panel.tunnel.launch") as launch:
+            p.begin_session(True)
+            launch.assert_not_called()
+
+    def test_demo_controls_bound_to_round(self):
+        p = self.p
+        p.phase = "demo"
+        p.wizard.key, p.wizard.identity = "round","key"
+        p.state.update(demo=dict(key="other",phase="waiting",message="wrong"))
+        p.render()
+        self.assertFalse(p.buy_copy.isEnabled() or p.start.isEnabled() or p.preview.isEnabled())
+        p.state["demo"].update(key="round")
+        p.render()
+        self.assertTrue(p.buy_copy.isEnabled() and p.cancel_demo.isEnabled() and p.stop.isEnabled())
+        p.state["demo"].update(phase="countdown",left=14)
+        p.render()
+        self.assertFalse(p.cancel_demo.isEnabled() or p.stop.isEnabled())
+        self.assertIn("14",p.proof.text())
+        p.close_demo.click()
+        p.send.assert_called_once_with("close_demo",key="round",identity="key")
+
+    def test_results_separate_history_system_and_entry(self):
+        p = self.p
+        p.state.update(last="older",entry="151/150",system_issue="tunnel")
+        p.render()
+        for value in ("older","151/150","tunnel"):
+            self.assertEqual(p.results.text().count(value),1)
+
+    def test_report_ignores_late_response_and_excludes_identity(self):
+        from PySide6.QtWidgets import QPushButton
+        p = self.p
+        p.phase, p.wizard.previous = "diagnosing","idle"
+        msg = dict(request=1,result=dict(identity="key",checked=12,rows=[["Mac","ผ่าน","พร้อม","update"]]))
+        p.wizard.report(msg)
+        self.assertEqual(p.phase,"diagnosing")
+        p.wizard.generation=1
+        p.wizard.report(msg)
+        dialog=p.wizard.report_dialog
+        copy=next(b for b in dialog.findChildren(QPushButton) if "คัดลอก" in b.text())
+        with patch("setup_guide.QApplication.clipboard") as clipboard:
+            copy.click()
+            text=clipboard.return_value.setText.call_args.args[0]
+            self.assertNotIn("key",text)
+            self.assertIn("พร้อม",text)
+        dialog.reject()
 
 
 if __name__ == "__main__":

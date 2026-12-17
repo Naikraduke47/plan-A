@@ -68,16 +68,36 @@ class Listing(AccountList):
 
 
 def discover(state):
-    target = configured_target(state)
-    if not local(target.terminal):
+    from first_run import needs_setup
+    try:
+        target = None if needs_setup(state.parent) else configured_target(state)
+    except (OSError, ValueError, TypeError, KeyError):
+        raise AccountError("การตั้งค่า MT5 เดิมเสีย กรุณาซ่อมการติดตั้งก่อน") from None
+    if not target:
+        opened = terminal_windows()
+        if not opened:
+            raise AccountError("ยังไม่เปิด MT5 • เปิดแล้วล็อกอินเดโมและกดรีเฟรช")
+        if len(opened) != 1:
+            raise AccountError("เปิด MT5 เพียงตัวเดียวก่อนผูกเดโม")
+    path = target.terminal if target else next(iter(opened))
+    if not local(path):
         raise AccountError("ตรวจตำแหน่ง MT5 ภายใน Wine ของ MetaTrader 5")
-    hwnd, pid = window(target.terminal)
+    hwnd, pid = window(path)
     rows, identity, nav, complete = {}, "", [], True
-    if hwnd:
-        match = re.match(r"^([1-9][0-9]{0,17}) - " + re.escape(SERVER) +
-                         r": (Demo|Real) Account - ", win32gui.GetWindowText(hwnd))
-        if match:
-            active = DemoTarget(int(match[1]), target.terminal, SERVER, match[2].lower())
+    issue = ""
+    if not hwnd:
+        issue = "เปิด MT5 คนละตัว • เปิดตัวที่ผูกไว้" if terminal_windows() else "ยังไม่เปิด MT5"
+    else:
+        pattern = re.compile(r"^([1-9][0-9]{0,17}) - ([^:]+): (Demo|Real) Account - ")
+        title = win32gui.GetWindowText(hwnd)
+        match = pattern.match(title)
+        if not match:
+            issue = ("ตั้งภาษา MT5 เป็นภาษาอังกฤษ" if re.match(r"^\d+ - ", title)
+                     else "ยังไม่พบการล็อกอิน • เข้าสู่ระบบใน MT5")
+        elif match[2] != SERVER:
+            issue = "เซิร์ฟเวอร์ไม่ตรง • เลือก CastleMarket-Server"
+        else:
+            active = DemoTarget(int(match[1]), path, SERVER, match[3].lower())
             identity = active.identity
             rows[active.login] = Account(active.login, active.account_type, ACTIVE)
         try:
@@ -85,17 +105,25 @@ def discover(state):
         except Exception:
             nav = []
         for login in nav:
-            kind = target.account_type if login == target.login else ""
+            kind = target.account_type if target and login == target.login else ""
             rows.setdefault(login, Account(login, kind, "Navigator"))
-    rows.setdefault(target.login, Account(target.login, target.account_type, "ตั้งค่าไว้"))
+        if identity and active.login not in nav:
+            complete = False
+    if target:
+        rows.setdefault(target.login, Account(target.login, target.account_type, "ตั้งค่าไว้"))
     try:
-        for login in history(target.terminal):
+        for login in history(path):
             rows.setdefault(login, Account(login, "", "ประวัติ MT5"))
     except OSError:
         complete = False
-    if window(target.terminal) != (hwnd, pid):
+    if window(path) != (hwnd, pid):
         raise AccountError(STALE)
-    return Listing(target.terminal, hwnd, identity, tuple(rows.values()), bool(nav), pid, complete)
+    if hwnd:
+        again = pattern.match(win32gui.GetWindowText(hwnd))
+        if (match.groups() if match else ()) != (again.groups() if again else ()):
+            raise AccountError(STALE)
+    return Listing(path, hwnd, identity, tuple(rows.values()), navigator_read=bool(nav), issue=issue,
+                   bound=bool(target), pid=pid, history_read=complete)
 
 
 def api_identity(path):
@@ -119,7 +147,7 @@ class Picker:
 
     def invalidate(self, identity):
         current = self.listing
-        if current and ((current.identity and current.identity != identity) or time.monotonic() >= self.until
+        if current and ((current.bound and current.identity and current.identity != identity) or time.monotonic() >= self.until
                         or window(current.terminal) != (current.hwnd, current.pid)):
             self.clear()
             return True
@@ -133,7 +161,7 @@ class Picker:
         for row in listing.rows:
             collision = counts[row.suffix] > 1
             token = ""
-            if (listing.identity and listing.navigator_read and listing.history_read
+            if (listing.bound and listing.identity and listing.navigator_read and listing.history_read
                     and row.source != ACTIVE and row.suffix and not collision):
                 token = secrets.token_urlsafe(24)
                 self.tokens[token] = row
@@ -142,7 +170,7 @@ class Picker:
                              token=token, collision=collision))
         self.listing = listing
         self.until = time.monotonic() + LIFETIME
-        return dict(identity=listing.identity, opened=bool(listing.hwnd), rows=rows,
+        return dict(identity=listing.identity, issue=listing.issue, checked=time.strftime("%H:%M:%S"), opened=bool(listing.hwnd), rows=rows,
                     complete=listing.navigator_read and listing.history_read)
 
     def switch(self, token, confirmed):
