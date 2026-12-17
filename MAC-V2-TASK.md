@@ -1,4 +1,6 @@
-# งานสำหรับ AI บน Mac — พัฒนาและตรวจรับ NONG ZUUS 2.0.0
+# เอกสารเก่า • แผน Mac 2.0.0
+
+**ให้ใช้ [MAC-WINDOWS-PARITY.md](MAC-WINDOWS-PARITY.md) สำหรับงานรอบปัจจุบัน** ข้อความและคำอนุญาตตัวอย่างด้านล่างเก็บไว้ดูย้อนหลังเท่านั้น ห้ามใช้เป็นสิทธิ์สร้าง Alert หรือส่งเดโม
 
 โปรเจกต์ [Naikraduke47/plan-A](https://github.com/Naikraduke47/plan-A)
 
