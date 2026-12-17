@@ -125,6 +125,40 @@ class DistributionTest(unittest.TestCase):
         self.src=self.root/"ต้นฉบับ ZIP"
         distribution.copy_payload(install.ROOT,self.src)
 
+    def test_thai_launchers_in_zip_and_dmg_payload(self):
+        from build_installer import build_zip
+        from zipfile import ZipFile
+        archive = self.root / "Mac.zip"
+        build_zip(self.src, archive)
+        with ZipFile(archive) as kit:
+            self.assertEqual(kit.namelist(), self.d.payload(self.src))
+            self.assertEqual({n for n in kit.namelist() if n.endswith(".command")},
+                             {"ติดตั้ง Mac.command", "ถอนการติดตั้ง Mac.command"})
+            for name in self.d.LAUNCHERS:
+                self.assertTrue(kit.getinfo(name).external_attr >> 16 & 0o100)
+                self.assertEqual(kit.read(name), (self.src / name).read_bytes())
+                self.assertNotIn(b"\r", kit.read(name))
+        script = self.src / self.d.LAUNCHERS[0]
+        script.write_bytes(script.read_bytes().replace(b"\n", b"\r\n"))
+        with self.assertRaises(ValueError):
+            self.d.payload(self.src)
+
+    def test_legacy_english_receipt_and_untracked_collision(self):
+        import json
+        old, _ = install.deploy(self.src)
+        manifest = self.d.receipt(old)
+        files = json.loads(manifest.read_text())
+        for new, legacy in zip(self.d.LAUNCHERS, self.d.LEGACY_LAUNCHERS):
+            (old / new).rename(old / legacy)
+            files[legacy] = files.pop(new)
+        manifest.write_text(json.dumps(files))
+        current, _ = install.deploy(self.src)
+        unrelated = current / "Uninstall Bot.command"
+        unrelated.write_text("user file")
+        self.assertGreater(self.d.uninstall(self.support), 0)
+        self.assertFalse(old.exists())
+        self.assertEqual(unrelated.read_text(), "user file")
+
     def test_removable_source_and_upgrade_rollback(self):
         first,_=install.deploy(self.src)
         icon=self.d.icon_files()[1]
@@ -144,7 +178,7 @@ class DistributionTest(unittest.TestCase):
         self.assertEqual(icon.read_bytes(),previous)
         second,_=install.deploy(self.src)
         self.src.rename(self.root/"removed")
-        self.assertTrue((second/"Uninstall Bot.command").is_file())
+        self.assertTrue((second/"ถอนการติดตั้ง Mac.command").is_file())
         self.assertTrue((first/"macos/panel.py").is_file())
         self.assertIn(str(second),icon.read_text())
         self.assertEqual(len(list(icon.parents[3].glob("*.app"))),1)

@@ -335,7 +335,7 @@ class SetupPanel:
         button("ดาวน์โหลดรุ่นใหม่และเปิดโฟลเดอร์","download")
         note("ตรวจเมื่อเปิดแอป ดาวน์โหลดเมื่อกดเท่านั้น ตรวจ SHA-256 ก่อนบันทึก ผู้ใช้เลือกติดตั้งเอง")
         button("ตรวจและซ่อมส่วนประกอบ","repair")
-        note("หากแอปเปิดไม่ได้ ให้ปิดโปรแกรมแล้วเปิด Setup Bot.cmd จาก ZIP ที่แตกครบชุด หรือตัวติดตั้ง EXE อีกครั้ง")
+        note("หากแอปเปิดไม่ได้ ให้ปิดโปรแกรมแล้วเปิด ติดตั้ง Windows.cmd จาก ZIP ที่แตกครบชุด หรือตัวติดตั้ง EXE อีกครั้ง")
         tk.Button(w,text="กลับหน้าหลัก",command=self.close,relief="flat",bg=INK,fg="white").pack(side="bottom",fill="x")
         tk.Label(w,textvariable=self.status,wraplength=width-24,bg="white",fg=INK,
                  font=("Leelawadee UI",12),height=3).pack(side="bottom",fill="x")

@@ -1,4 +1,6 @@
 """Check the Mac launcher without starting Wine, MT5 or a receiver."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -7,6 +9,8 @@ import demo
 
 class DemoLauncherTests(unittest.TestCase):
     def test_forwards_exactly_the_requested_mode(self):
+        support = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch("install.SUPPORT", support))
         for flag in ("--demo-once", "--demo-orders"):
             with self.subTest(flag=flag), patch("sys.argv", ["demo.py", flag, "--test-id", "probe"]), \
                     patch.object(demo, "wine_env", return_value={}), \
