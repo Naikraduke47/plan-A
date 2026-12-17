@@ -12,6 +12,11 @@ import time
 def reason_text(note):
     for key, text in (
         ("bar before start", "บอทเริ่มกลางแท่ง รอสัญญาณแท่งถัดไป"),
+        ("duplicate PREP mixed reference", "Pending ตรงกันแต่มี Ref-ID เพียงข้อความเดียว • ตรวจ Alert"),
+        ("duplicate PREP", "รับสัญญาณ Pending ซ้ำ"),
+        ("duplicate management reference", "รหัสอ้างอิงซ้ำกับสัญญาณเดิม"),
+        ("expiry does not match", "เวลาหมดอายุไม่ตรงแท่ง M3"),
+        ("late PREP", "สัญญาณ Pending หมดเวลา"),
         ("beyond limit", "ราคาเกินระยะที่กำหนด"),
         ("signal_expired", "สัญญาณหมดอายุ"),
         ("signal_in_future", "เวลาของสัญญาณอยู่ในอนาคต"),
@@ -53,6 +58,7 @@ OBSERVATIONS = {
     "SIGNAL": "บันทึกสัญญาณเท่านั้น",
 }
 OUTCOMES = {
+    "owner_reviewed": "เจ้าของตรวจแล้ว • ระบบยังไม่ยืนยันผลจาก MT5",
     "protected": "เลื่อน SL แล้ว ตรวจยืนยันใน MT5 แล้ว",
     "filled": "เคยจับคู่แล้ว", "placed": "เคยวางไม้แล้ว", "canceled": "ยกเลิกแล้ว",
     "queued": "รอดำเนินการ", "preparing": "กำลังตรวจเงื่อนไข", "submitting": "กำลังรอยืนยันผล",

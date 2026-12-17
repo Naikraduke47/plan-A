@@ -18,6 +18,8 @@ def control(s, clock, starting=False, stopping=False):
         return "Stop", "หยุดทำงาน"
     if starting or s.mode in ("starting", "confirming"):
         return "Stop", "ยกเลิกการเริ่ม"
+    if s.details.get("management_review") and s.stop_set and s.health == "offline":
+        return "Review", "ตรวจผลจัดการไม้"
     if s.mode == "review" and s.stop_set and s.health == "offline":
         # A review may require a manual MT5 check before a new session.
         if s.terminal.issue or not s.configured or not clock or clock[0] != 1:
@@ -85,7 +87,7 @@ def counts(s):
     text = f"{prefix}เปิดอยู่ {positions} ไม้     รอราคา {orders} ไม้"
     owners = details.get("ownership")
     if owners == "unknown":
-        return text + "\nแยกเจ้าของไม่ได้ • งดเปิดเพิ่ม"
+        return text + "\nแยกเจ้าของไม่ครบ • ยังรับไม้ใหม่"
     if isinstance(owners, (tuple,list)) and len(owners) == 2:
         return text + f"\nบอท {owners[0]} ไม้     มือ {owners[1]} ไม้"
     return text

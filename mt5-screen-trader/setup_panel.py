@@ -6,12 +6,14 @@ import re
 import secrets
 import subprocess
 import sys
+import time
 import tkinter as tk
-from tkinter import ttk
+from tkinter import messagebox, ttk
 
 from bot_status import inspect_state, latest_test
 from first_run import needs_setup
-from demo_target import read_trade_target, read_target
+from demo_target import SERVER
+from mt5_accounts import AccountError, can_switch, check_management, configured_target, discover, switch_account
 from panel_state import run_control
 from receiver import STATE, check_tunnel
 from releases import VERSION, download
@@ -53,18 +55,18 @@ def account_controls(snapshot):
     if snapshot.rows.get("บัญชีที่ตั้งไว้", (None,))[0] == 0:
         return ("ครั้งแรกให้ล็อกอินเดโม CastleMarket-Server แบบ Hedging เปิดกราฟ GOLD และใช้เมนูภาษาอังกฤษ",
                 "เปิด MT5 / เชื่อมเดโมครั้งแรก", "setup", "ยังไม่มี MT5 • เปิดหน้าดาวน์โหลด", "mt5")
-    return ("หากต้องการเปลี่ยนบัญชี ให้สลับใน MT5 ตัวเดิม เปิดกราฟ GOLD แล้วกดตรวจสอบบัญชี",
+    return ("เลือกบัญชีด้านล่างเพื่อสลับใน MT5 ตัวเดิม",
             "ตรวจสอบบัญชี MT5", "account", "เปิด MT5", "open_mt5")
 
 
-def task(action, test_id, release):
+def task(action, test_id, release, since=0):
     s = inspect_state(STATE)
     if s.mode != "stopped" or not s.stop_set or s.health not in ("offline","record-only"):
         return "ตรวจสถานะไม่ได้ กรุณาหยุดบอทก่อน"
     if action == "stop" and s.health == "record-only":
         return run_control("Stop", s) or "ปิดตัวรับทดสอบแล้ว"
     if action == "test" and s.health == "record-only":
-        row = latest_test(STATE / "alerts.sqlite3")
+        row = latest_test(STATE / "alerts.sqlite3", test_id, since)
         if row and row[1] == test_id:
             return "รับ TEST รอบนี้แล้ว " + row[0] + " • ตรวจว่า Alert หยุดแล้วและปิดตัวรับ"
         return "ยังไม่พบ TEST รอบนี้ ตรวจ Alert Log, URL และข้อความ"
@@ -83,10 +85,8 @@ def task(action, test_id, release):
         return "ยังไม่ได้เชื่อมเดโม" if needs_setup(STATE.parent) else "เชื่อมแล้ว • ตรวจเลขท้ายบัญชีด้านบน"
     if action == "open_mt5":
         from first_run_ui import open_terminal
-        path = STATE.parent / "trade-target.json"
-        target = read_trade_target(path) if path.exists() else read_target(STATE.parent / "demo-target.json")
-        open_terminal(target.terminal)
-        return "หลังสลับบัญชีใน MT5 ให้กดตรวจสอบบัญชี"
+        open_terminal(configured_target(STATE).terminal)
+        return "เมื่อ MT5 เปิดแล้ว ให้กดรีเฟรช"
     if action == "preview":
         if s.terminal.issue or not s.terminal.identity or s.terminal.real:
             return "ต้องใช้บัญชีทดลองที่เปิดกราฟ GOLD เท่านั้น"
@@ -106,11 +106,134 @@ def task(action, test_id, release):
     return "ตรวจสถานะตัวรับหรือรุ่นที่เผยแพร่อีกครั้ง"
 
 
+class AccountPicker(tk.Frame):
+    def __init__(self, master, panel):
+        super().__init__(master, bg="white")
+        self.panel = panel
+        self.listing = self.loading = None
+        self.last_identity = None
+        bar = tk.Frame(self, bg="white")
+        bar.pack(fill="x", pady=(0, 4))
+        self.heading = tk.StringVar(self, "บัญชีที่พบใน MT5")
+        tk.Label(bar, textvariable=self.heading, font=("Leelawadee UI", 12, "bold"),
+                 bg="white", fg=INK).pack(side="left")
+        self.reload = tk.Button(bar, text="รีเฟรช", command=self.scan, font=("Leelawadee UI", 11, "bold"),
+                                relief="flat", fg=BLUE, bg="#e9f5f5", padx=10)
+        self.reload.pack(side="right")
+        self.query = tk.StringVar(self)
+        self.show_saved = tk.BooleanVar(self, value=False)
+        ttk.Entry(bar, textvariable=self.query, width=6, font=("Segoe UI", 11)).pack(side="right", padx=6)
+        tk.Label(bar, text="เลขท้าย", font=("Leelawadee UI", 11), bg="white", fg=INK).pack(side="right")
+        grid = tk.Frame(self, bg="white")
+        grid.pack(fill="x")
+        style = ttk.Style(self)
+        style.configure("Accounts.Treeview", font=("Leelawadee UI", 11), rowheight=27, foreground=INK)
+        style.map("Accounts.Treeview", background=[("selected", BLUE)], foreground=[("selected", "white")])
+        small = self.winfo_screenheight() / self.winfo_fpixels("1i") < 7.5
+        self.table = ttk.Treeview(grid, columns=("account", "source"), show="tree", height=3 if small else 4,
+                                  style="Accounts.Treeview", selectmode="browse")
+        self.table.column("#0", width=0, stretch=False)
+        self.table.column("account", width=230, anchor="w")
+        self.table.column("source", width=135, anchor="center")
+        self.table.tag_configure("active", background="#e9f5f5")
+        scroll = ttk.Scrollbar(grid, command=self.table.yview)
+        self.table.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.table.pack(fill="x", expand=True)
+        self.switch = tk.Button(self, text="สลับบัญชีที่เลือก", command=self.confirm, state="disabled",
+                                font=("Leelawadee UI", 12, "bold"), relief="flat", bg=BLUE,
+                                fg="white", disabledforeground="#bddbdf")
+        self.switch.pack(fill="x", pady=(5, 0))
+        self.table.bind("<<TreeviewSelect>>", lambda event: self.buttons())
+        self.query.trace_add("write", lambda *_: self.populate())
+        tk.Checkbutton(self, text="รวมบัญชีที่ตั้งค่าไว้และประวัติเก่า", bg="white",
+                       variable=self.show_saved, command=self.populate,
+                       font=("Leelawadee UI", 11)).pack(anchor="w", before=self.switch)
+
+    def scan(self):
+        if self.loading or self.panel.pending:
+            return
+        self.panel.parent.next_state = 0
+        self.panel.check_after = None
+        self.loading = self.panel.parent.pool.submit(discover, STATE)
+        self.heading.set("กำลังค้นหาบัญชี…")
+        self.buttons()
+
+    def populate(self):
+        self.table.delete(*self.table.get_children())
+        query = self.query.get().strip()
+        if self.listing:
+            for i, row in enumerate(self.listing.rows):
+                if (self.show_saved.get() or row.source in ("ใช้งานอยู่","Navigator")) and row.suffix.endswith(query):
+                    self.table.insert("", "end", iid=str(i), values=("  " + row.label, row.source),
+                                      tags=("active",) if row.source == "ใช้งานอยู่" else ())
+        count = len(self.table.get_children())
+        self.heading.set(f"บัญชีที่พบใน MT5 ({count})" if count else "ไม่พบบัญชีที่ตรงกัน")
+        self.buttons()
+
+    def selected(self):
+        selection = self.table.selection()
+        if self.listing and selection:
+            return self.listing.rows[int(selection[0])]
+
+    def buttons(self):
+        busy = self.loading or self.panel.pending
+        self.reload.configure(state="disabled" if busy else "normal")
+        enabled = not busy and can_switch(self.panel.parent.s, self.listing, self.selected())
+        self.switch.configure(state="normal" if enabled else "disabled")
+
+    def confirm(self):
+        panel, item, listing = self.panel, self.selected(), self.listing
+        if self.loading or panel.pending or not can_switch(panel.parent.s, listing, item):
+            return
+        if sum(r.suffix == item.suffix for r in listing.rows) > 1:
+            panel.status.set("เลขท้ายซ้ำกัน กรุณาเลือกบัญชีใน MT5 แล้วกดรีเฟรช")
+            return
+        prompt = (f"จาก {panel.parent.s.terminal.account}\nไปยัง {item.label}  •  {SERVER}\n\n"
+                  "บัญชีปลายทางอาจเป็นบัญชีจริง โปรดตรวจเลขท้าย\n"
+                  "ไม้เดิมและ Pending ยังมีผล บอทจะยังหยุดอยู่\n\nยืนยันสลับบัญชีใน MT5 หรือไม่?")
+        if not messagebox.askokcancel("ยืนยันสลับบัญชี", prompt, parent=panel.window, default="cancel"):
+            return
+        if self.loading or panel.pending or listing is not self.listing or not can_switch(panel.parent.s, listing, item):
+            panel.status.set("บัญชีหรือสถานะเปลี่ยนไป กรุณารีเฟรชก่อนสลับ")
+            return
+        panel.parent.management.set(False)
+        panel.check_after = None
+        panel.key = "switch"
+        panel.status.set("กำลังสลับและตรวจสอบบัญชีใน MT5…")
+        panel.pending = panel.parent.pool.submit(switch_account, STATE, listing, item)
+        self.buttons()
+
+    def tick(self, snapshot):
+        if self.loading and self.loading.done():
+            future, self.loading = self.loading, None
+            self.listing = None if future.exception() else future.result()
+            self.populate()
+            if not self.listing:
+                self.heading.set("อ่านบัญชีไม่ได้ • ลองรีเฟรช")
+            elif self.panel.key == "switch":
+                pass  # Preserve the verified login result or recovery message.
+            elif not self.listing.identity:
+                self.panel.status.set("เปิด MT5 และล็อกอิน CastleMarket-Server แล้วกดรีเฟรช")
+            elif snapshot.health != "offline" or not snapshot.stop_set:
+                self.panel.status.set("หยุดบอทและปิดตัวรับทดสอบก่อนสลับบัญชี")
+            else:
+                self.panel.status.set("กดตรวจสอบบัญชี MT5 เพื่อตรวจสิทธิ์จัดการไม้" if self.listing.navigator_read
+                                      else "อ่านรายชื่อได้ไม่ครบ • เปิด Navigator ใน MT5 แล้วรีเฟรช")
+        if not self.loading and not self.panel.pending and snapshot.terminal.identity != self.last_identity:
+            self.last_identity = snapshot.terminal.identity
+            self.scan()
+        self.buttons()
+
+
 class SetupPanel:
     def __init__(self, parent):
         self.parent = parent
         self.pending = None
-        self.test_id = f"tv-test-{secrets.randbelow(10**18):018d}"
+        self.key = None
+        self.api_identity = self.check_identity = ""
+        self.api_check = None
+        self.new_test()
         self.window = w = tk.Toplevel(parent.root,bg="white")
         w.title("NONG ZUUS.  •  ตั้งค่า")
         w.transient(parent.root)
@@ -120,31 +243,50 @@ class SetupPanel:
         self.account = tk.StringVar(w)
         tk.Label(w,textvariable=self.account,bg=INK,fg="white",pady=10).pack(fill="x")
         tabs = ttk.Notebook(w)
-        tabs.pack(fill="both",expand=True,padx=12,pady=10)
+        self.pages = []
         def page(name):
-            f = tk.Frame(tabs,bg="white",padx=14,pady=8)
-            tabs.add(f,text=name)
+            host = tk.Frame(tabs, bg="white")
+            tabs.add(host,text=name)
+            canvas = tk.Canvas(host, bg="white", highlightthickness=0)
+            scroll = ttk.Scrollbar(host, command=canvas.yview)
+            scroll.pack(side="right",fill="y")
+            canvas.pack(fill="both",expand=True)
+            canvas.configure(yscrollcommand=scroll.set)
+            f = tk.Frame(canvas,bg="white",padx=14,pady=8)
+            view = canvas.create_window(0,0,window=f,anchor="nw")
+            def resize(event=None):
+                canvas.itemconfigure(view,width=canvas.winfo_width())
+                canvas.configure(scrollregion=(0,0,canvas.winfo_width(),
+                                               max(f.winfo_reqheight(),canvas.winfo_height())))
+            f.bind("<Configure>", resize)
+            canvas.bind("<Configure>", resize)
+            self.pages.append((canvas,f))
             return f
         def note(text, value=None):
             tk.Label(f,text=text,textvariable=value,bg="white",fg=INK,justify="left",anchor="w",
-                     wraplength=460,font=("Leelawadee UI",12)).pack(fill="x",pady=4)
+                     wraplength=width-82,font=("Leelawadee UI",12)).pack(fill="x",pady=4)
         def button(label, key):
             widget = tk.Button(f,text=label,command=lambda:self.start(key),relief="flat",fg=BLUE,bg="#e9f5f5",
                                font=("Leelawadee UI",12,"bold"))
             widget.pack(fill="x",pady=3)
             return widget
+        width = min(w.winfo_screenwidth()-40, max(590, int(w.winfo_fpixels("1i")*5.5)))
         f = page(" 1  บัญชี MT5 ")
         self.account_hint = tk.StringVar(w)
         self.controls = self.check_after = None
         note("", self.account_hint)
-        self.primary = button("", "account")
-        self.secondary = button("", "open_mt5")
-        note("ตรวจประเภทและเลขท้ายบัญชีด้านบนก่อนกลับไปกดเริ่มทำงาน บัญชีจริงต้องยืนยันทุกครั้ง")
-        button("ซ้อม 4 ฟอร์ม • เดโมที่ไม่มีไม้ GOLD เท่านั้น","preview")
-        self.manage = tk.Checkbutton(f,text="ครั้งถัดไป ให้บอทจัดการ CANCEL และ BREAKEVEN",bg="white",
+        bar = tk.Frame(f, bg="white")
+        bar.pack(fill="x", pady=3)
+        self.primary, self.secondary = [tk.Button(bar, relief="flat", fg=BLUE, bg="#e9f5f5",
+            font=("Leelawadee UI", 11, "bold"), wraplength=216) for _ in range(2)]
+        for widget in (self.primary, self.secondary):
+            widget.pack(side="left", fill="both", expand=True, padx=2)
+        self.picker = AccountPicker(f, self)
+        self.preview = button("ซ้อม 4 ฟอร์ม • เดโมที่ไม่มีไม้ GOLD เท่านั้น","preview")
+        self.manage = tk.Checkbutton(f,text="ครั้งถัดไป ให้บอทจัดการ CANCEL และ BREAKEVEN",bg="white",wraplength=width-115,
                                     variable=parent.management,font=("Leelawadee UI",12))
         self.manage.pack(anchor="w")
-        note("เฉพาะไม้บอทรอบนั้น ต้องมี Ref-ID, Sent-At และสิทธิ์ API ของ MT5 หากข้ามคำสั่ง ให้ตรวจและจัดการเอง")
+        note("บัญชีจริงต้องยืนยันก่อนเริ่มทุกครั้ง • จัดการเฉพาะไม้บอทที่มี Ref-ID, Sent-At และสิทธิ์ API")
         f = page(" 2  TradingView ")
         button("เชื่อม ngrok • เจ้าของกรอกโทเคนเอง","ngrok")
         button("เปิดตัวรับทดสอบ • บันทึกอย่างเดียว","receive")
@@ -153,6 +295,7 @@ class SetupPanel:
         button("คัดลอก Webhook URL ส่วนตัว","url")
         button("คัดลอกข้อความ TEST รอบนี้","copy")
         button("ตรวจผล TEST","test")
+        button("สร้างรหัส TEST ใหม่","new_test")
         button("ปิดตัวรับทดสอบ","stop")
         f = page(" 3  อัปเดต ")
         note("รุ่นบนเครื่อง " + VERSION)
@@ -160,10 +303,21 @@ class SetupPanel:
         button("ตรวจรุ่นใหม่จาก GitHub","update")
         button("ดาวน์โหลดรุ่นใหม่และเปิดโฟลเดอร์","download")
         note("ตรวจเมื่อเปิดแอป ดาวน์โหลดเมื่อกดเท่านั้น ตรวจ SHA-256 ก่อนบันทึก ผู้ใช้เลือกติดตั้งเอง")
-        tk.Label(w,textvariable=self.status,wraplength=480,bg="white",fg=INK,
-                 font=("Leelawadee UI",12),height=3).pack(fill="x")
-        tk.Button(w,text="กลับหน้าหลัก",command=self.close,relief="flat",bg=INK,fg="white").pack(fill="x")
+        tk.Button(w,text="กลับหน้าหลัก",command=self.close,relief="flat",bg=INK,fg="white").pack(side="bottom",fill="x")
+        tk.Label(w,textvariable=self.status,wraplength=width-24,bg="white",fg=INK,
+                 font=("Leelawadee UI",12),height=3).pack(side="bottom",fill="x")
+        tabs.pack(fill="both",expand=True,padx=12,pady=8)
+        height = min(w.winfo_screenheight()-104, max(680, int(w.winfo_fpixels("1i")*6.9)))
+        w.geometry(f"{width}x{height}")
+        def wheel(event):
+            if not isinstance(event.widget,ttk.Treeview):
+                self.pages[tabs.index("current")][0].yview_scroll(-1 if event.delta > 0 else 1,"units")
+        w.bind("<MouseWheel>",wheel)
         self.refresh()
+
+    def new_test(self):
+        self.test_id = f"tv-test-{secrets.randbelow(10**18):018d}"
+        self.test_since = time.time()
 
     def start(self, key):
         if self.pending:
@@ -173,6 +327,15 @@ class SetupPanel:
             self.status.set("กำลังตรวจสอบบัญชี MT5…")
             self.check_after = self.parent.last_read
             self.parent.next_state = 0
+            return
+        if key == "receive" and self.parent.s.health == "offline":
+            self.new_test()
+        if key in ("new_test","copy","test") and self.parent.s.health != "record-only":
+            self.status.set("เปิดตัวรับทดสอบก่อนสร้างหรือใช้รหัส TEST")
+            return
+        if key == "new_test":
+            self.new_test()
+            self.status.set("สร้างรหัสใหม่แล้ว • คัดลอกข้อความ TEST ใหม่ก่อนสร้าง Alert")
             return
         if key == "update":
             self.parent.check_update()
@@ -185,7 +348,7 @@ class SetupPanel:
                    else "https://www.metatrader5.com/en/download")
             self.pending = self.parent.pool.submit(chrome,url)
         else:
-            self.pending = self.parent.pool.submit(task,key,self.test_id,self.parent.release)
+            self.pending = self.parent.pool.submit(task,key,self.test_id,self.parent.release,self.test_since)
         self.key = key
 
     def copy(self, text):
@@ -195,6 +358,17 @@ class SetupPanel:
 
     def refresh(self):
         s = self.parent.s
+        identity = s.terminal.identity if (s.mode == "stopped" and s.stop_set and
+                    s.health == "offline" and not s.terminal.issue) else ""
+        if not identity or identity != self.api_identity:
+            self.api_identity = ""
+            self.parent.management.set(False)
+        if self.api_check and self.api_check.done():
+            check, self.api_check = self.api_check, None
+            if identity and self.check_identity == identity and not self.pending:
+                self.api_identity = identity if not check.exception() and check.result() else ""
+                self.status.set("พบ" + s.terminal.account + (" • จัดการผ่าน API ได้" if self.api_identity
+                                else " • ยังยืนยันสิทธิ์ API ไม่ได้ จัดการไม้เองใน MT5"))
         controls = account_controls(s)
         if controls != self.controls:
             self.controls = controls
@@ -202,17 +376,37 @@ class SetupPanel:
             self.account_hint.set(hint)
             self.primary.configure(text=main,command=lambda:self.start(action))
             self.secondary.configure(text=other,command=lambda:self.start(extra))
+            if action == "account":
+                self.picker.pack(fill="x", before=self.preview, pady=4)
+            else:
+                self.picker.pack_forget()
         if self.check_after is not None and self.parent.last_read > self.check_after:
             self.status.set(s.terminal.issue or ("พบ" + s.terminal.account if s.terminal.identity
                                                 else "ยังตรวจสอบบัญชีไม่ได้ กรุณาตรวจ MT5"))
+            self.check_after = None
+            if identity and not self.api_check:
+                self.api_identity = ""
+                self.parent.management.set(False)
+                self.check_identity = identity
+                self.api_check = self.parent.pool.submit(check_management, STATE, identity)
         self.account.set(s.terminal.account + ("  •  รับ TEST" if s.health == "record-only" else ""))
-        self.manage.configure(state="normal" if s.terminal.identity and not s.terminal.issue and
-                              s.health == "offline" else "disabled")
+        self.manage.configure(state="normal" if not self.pending and identity and self.api_identity == identity
+                              else "disabled")
         if self.pending and self.pending.done():
             future, self.pending = self.pending, None
             self.parent.next_state = 0
-            if future.exception():
+            if self.key == "switch":
+                self.parent.generation += 1
+                self.parent.awaiting = True
+                self.picker.last_identity = None
+                self.picker.query.set("")
+                self.picker.listing = None
+                self.picker.populate()
+            if isinstance(future.exception(), AccountError):
+                self.status.set(str(future.exception()))
+            elif future.exception():
                 self.status.set({"preview":"ซ้อมไม่ผ่าน ตรวจบัญชีเดโม กราฟ GOLD เวลา และไม้ค้าง",
+                    "switch":"ยืนยันการสลับไม่ได้ ตรวจบัญชีใน MT5 และรีเฟรชก่อนเริ่ม",
                     "receive":"เชื่อมต่อไม่ผ่าน ตรวจ ngrok และ URL เดิม แล้วปิดตัวรับทดสอบ",
                     "download":"ดาวน์โหลดหรือตรวจไฟล์ไม่ผ่าน ยังไม่ได้ติดตั้ง"}.get(
                     self.key,"ทำรายการไม่สำเร็จ ตรวจสถานะแล้วลองอีกครั้ง"))
@@ -222,6 +416,8 @@ class SetupPanel:
                     self.copy(result[1])
                 else:
                     self.status.set(result)
+        if controls[2] == "account":
+            self.picker.tick(s)
         self.window.after(350,self.refresh)
 
     def close(self):

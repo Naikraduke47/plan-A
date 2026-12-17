@@ -19,12 +19,14 @@ MODES = {"stopped": "หยุดอยู่", "running": "กำลังท�
          "starting": "กำลังเริ่ม", "review": "ต้องตรวจสอบ MT5", "unknown": "ตรวจสถานะไม่ได้"}
 
 
-def latest_test(path):
+def latest_test(path, test_id=None, since=0):
     if not path.is_file():
         return None
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
-        row = db.execute("""SELECT id,updated FROM signals WHERE status='recorded'
-                         AND json_extract(payload,'$.event')='TEST' ORDER BY updated DESC LIMIT 1""").fetchone()
+        where = "AND id=? AND updated>=?" if test_id is not None else ""
+        args = (test_id, since) if test_id is not None else ()
+        row = db.execute(f"""SELECT id,updated FROM signals WHERE status='recorded' {where}
+                         AND json_extract(payload,'$.event')='TEST' ORDER BY updated DESC LIMIT 1""", args).fetchone()
         if row:
             stamp = datetime.fromtimestamp(row[1]).strftime("%d/%m/%Y %H:%M:%S")
             return stamp, row[0] if re.fullmatch(r"tv-test-[0-9TZ:.-]{1,35}", row[0]) else "TEST"
@@ -189,6 +191,11 @@ def inspect_state(state):
             events = None
     if details.get("account_key") != terminal.identity or terminal.issue:
         details = {}
+    if mode in ("stopped", "review") and stop_set and health == "offline" and not terminal.issue:
+        from order_management import pending_review
+        review = pending_review(db, terminal.identity)
+        if review:
+            details["management_review"] = review
     configured = (state / "webhook-url.txt").is_file() and (state / "route.key").is_file()
     return Snapshot(mode, terminal, rows, health, sid, details, events, last, configured, stop_set, stop_token)
 
@@ -206,6 +213,8 @@ def clock_status():
 
 def summary(snapshot, clock):
     mode, terminal = snapshot.mode, snapshot.terminal
+    if snapshot.details.get("management_review"):
+        return "ต้องตรวจสอบ MT5", 2, snapshot.details["management_review"]["label"]
     if mode == "review":
         return "ต้องตรวจสอบ MT5", 2, terminal.issue or "ตรวจไม้เดิมและประวัติใน MT5 ก่อนเริ่มอีกครั้ง"
     if mode not in ("running", "stopped", "starting", "confirming", "clock-paused"):

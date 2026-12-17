@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 import planb
 from signals import Journal, Signal
-from order_management import DesktopBook
+from order_management import DesktopBook, pending_review
 from trade_policy import bindings
 
 BASE = 1800000000
@@ -69,7 +69,7 @@ class BookTests(unittest.TestCase):
     def handle(self, msg, stop=False):
         self.book.handle(self.db,self.row,planb.parse_message(msg),BASE,lambda: stop)
 
-    def test_manual_does_not_take_slot_or_receive_management(self):
+    def test_manual_does_not_block_entry_or_receive_management(self):
         self.api.positions_get.return_value = (self.manual,)
         self.book.check_entry()
         self.handle(MOVE+META)
@@ -79,36 +79,78 @@ class BookTests(unittest.TestCase):
         for comment, magic in [("tv-other",0), ("",7)]:
             self.manual.comment, self.manual.magic = comment, magic
             self.api.positions_get.return_value = (self.manual,)
+            self.book.check_entry()
             with self.assertRaises(ValueError):
-                self.book.check_entry()
+                self.book.counts((), (self.manual,))
+            self.handle(MOVE+META)
+            self.api.order_send.assert_not_called()
 
-    def test_slot_and_account(self):
+    def test_entry_with_open_bot_and_manual_position(self):
         self.market()
         self.assertEqual(self.book.counts((),(self.item,self.manual)),(1,1))
-        with self.assertRaisesRegex(ValueError,"occupied"):
-            self.book.check_entry()
+        self.book.check_entry()
         self.assertFalse(bindings(self.db,"demo2"))
         self.item.comment = ""
-        with self.assertRaises(ValueError):
+        self.book.check_entry()
+        self.handle(MOVE+META)
+        self.api.order_send.assert_not_called()
+
+    def test_failed_query_still_blocks_entry(self):
+        self.api.orders_get.return_value = None
+        with self.assertRaisesRegex(ValueError,"query failed"):
             self.book.check_entry()
 
-    def test_pending_blocks_market_and_cancels_once(self):
+    def test_display_cache_tracks_new_tickets_and_does_not_authorize_management(self):
+        self.market()
+        with patch("order_management.bindings", wraps=bindings) as read:
+            for _ in range(3):
+                self.assertEqual(self.book.counts((),(self.item,)), (1,0))
+            self.assertEqual(read.call_count,1)
+            pending = self.second_pending()
+            self.assertEqual(self.book.counts((pending,),(self.item,)), (2,0))
+            self.assertEqual(read.call_count,2)
+            self.db.execute("DELETE FROM desktop_submissions")
+            self.handle(MOVE+META)
+            self.api.order_send.assert_not_called()
+
+    def second_pending(self, ref="s-2"):
+        event = dict(ref=ref,side="BUY",lots="0.3",entry="3000",sl="2995",tp="3005")
+        self.db.execute("INSERT INTO planb_receipts VALUES(2,?,?)",(BASE+1,json.dumps(event)))
+        self.db.execute("INSERT INTO desktop_pending VALUES('tv-second','demo1',2,'placed','{}','22')")
+        return Row(symbol="GOLD",ticket=22,comment="tv-second",volume_current=.3,volume_initial=.3,
+                   reason=self.api.ORDER_REASON_CLIENT,magic=0,type=self.api.ORDER_TYPE_BUY_STOP,
+                   state=self.api.ORDER_STATE_PLACED,price_open=3000,sl=2995,tp=3005)
+
+    def test_ambiguous_reference_cannot_manage_any_trade(self):
+        self.market()
+        self.api.orders_get.return_value = (self.second_pending("s-1"),)
+        self.handle(MOVE+META)
+        self.api.order_check.assert_not_called()
+        self.api.order_send.assert_not_called()
+
+    def test_pending_allows_entry_and_cancels_only_referenced_order_once(self):
         self.pending()
-        with self.assertRaisesRegex(ValueError,"occupied"):
-            self.book.check_entry()
+        other = self.second_pending()
+        def orders(**kw):
+            active = (other,self.item) if self.item.state == self.api.ORDER_STATE_PLACED else (other,)
+            return tuple(p for p in active if "ticket" not in kw or p.ticket == kw["ticket"])
+        self.api.orders_get.side_effect = orders
+        self.book.check_entry()
         def send(req):
             self.item.state = self.api.ORDER_STATE_CANCELED
             self.api.history_orders_get.return_value = (self.item,)
-            self.api.orders_get.return_value = ()
             return Row(retcode=self.api.TRADE_RETCODE_DONE)
         self.api.order_send.side_effect = send
         self.handle(CANCEL+META)
         self.assertEqual(self.db.execute("SELECT status FROM management").fetchone()[0],"canceled")
         self.handle(CANCEL+META)
         self.api.order_send.assert_called_once_with(dict(action=self.api.TRADE_ACTION_REMOVE,order=10,symbol="GOLD"))
+        self.assertEqual(orders(), (other,))
 
     def test_be_preserves_tp(self):
         self.market()
+        self.api.orders_get.return_value = (self.second_pending(),)
+        self.manual.magic = 77  # A separate EA must not receive the SL change or block it.
         def send(req):
             self.item.sl = req["sl"]
             return Row(retcode=self.api.TRADE_RETCODE_DONE)
@@ -147,6 +189,32 @@ class BookTests(unittest.TestCase):
         self.row["id"] += 1
         self.handle(CANCEL+META)
         self.api.order_send.assert_called_once()
+        self.assertIsNone(pending_review(self.j.path, "demo2"))
+        self.assertIn("CANCEL",pending_review(self.j.path, "demo1")["label"])
+        with self.assertRaisesRegex(RuntimeError,"unconfirmed"):
+            DesktopBook(self.api,self.j,self.book.broker,self.target,False)
+        self.item.state = self.api.ORDER_STATE_CANCELED
+        self.api.orders_get.return_value = ()
+        self.api.history_orders_get.return_value = (self.item,)
+        DesktopBook(self.api,self.j,self.book.broker,self.target,False)
+        self.assertIsNone(pending_review(self.j.path, "demo1"))
+        self.assertEqual(self.db.execute("SELECT status FROM management").fetchone()[0],"canceled")
+        self.api.order_send.assert_called_once()
+
+    def test_restart_reconciles_protection_only_with_exact_ticket_levels(self):
+        self.market()
+        self.api.order_send.return_value = None
+        with self.assertRaises(RuntimeError):
+            self.handle(MOVE+META)
+        self.db.execute("UPDATE management SET status='submitting'")
+        self.item.sl, self.item.tp = 3000, 3008
+        with self.assertRaisesRegex(RuntimeError,"unconfirmed"):
+            DesktopBook(self.api,self.j,self.book.broker,self.target,True)
+        self.assertIn("BREAKEVEN",pending_review(self.j.path,"demo1")["label"])
+        self.item.tp = 3005
+        DesktopBook(self.api,self.j,self.book.broker,self.target,True)
+        self.assertEqual(self.db.execute("SELECT status FROM management").fetchone()[0],"protected")
+        self.api.order_send.assert_called_once()
 
     def test_expired_and_missing_stamp(self):
         for msg in (MOVE+META.replace("08:00","07:57"), CANCEL+"\nRef-ID: s-1"):
@@ -169,12 +237,11 @@ class BookTests(unittest.TestCase):
         self.item.ticket, self.item.comment = 101, "manual"
         self.book.check_entry()
 
-    def test_filled_pending_shares_slot_and_cannot_be_canceled(self):
+    def test_filled_pending_allows_new_entry_and_cannot_be_canceled(self):
         self.pending()
         self.api.orders_get.return_value = ()
         self.item.type = self.api.POSITION_TYPE_BUY
         self.api.positions_get.return_value = (self.item,)
-        with self.assertRaisesRegex(ValueError,"occupied"):
-            self.book.check_entry()
+        self.book.check_entry()
         self.handle(CANCEL+META)
         self.api.order_send.assert_not_called()

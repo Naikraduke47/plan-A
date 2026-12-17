@@ -21,6 +21,7 @@ class Binding:
     sl: Decimal
     tp: Decimal
     received: float
+    sent: float | None = None
 
 
 def bindings(db, account):
@@ -36,7 +37,7 @@ def bindings(db, account):
         ticket, position = map(int, match.groups())
         records[signal.tag] = Binding(account, signal.tag, ticket, position,
             signal.signal_id.removeprefix("market@"), signal.side, number(lots),
-            number(signal.entry) if signal.entry else None, number(signal.sl), number(signal.tp), stamp)
+            number(signal.entry) if signal.entry else None, number(signal.sl), number(signal.tp), stamp, signal.sent)
     for tag, ticket, payload, stamp in db.execute("""SELECT p.tag,p.note,r.event_json,r.received_utc
             FROM desktop_pending p JOIN planb_receipts r ON p.receipt=r.id
             WHERE p.account_key=? AND p.status='placed'""", (account,)):
@@ -61,7 +62,7 @@ class Item:
 
 
 def classify(items, records):
-    """Unknown owners block entry. An unrelated EA isn't evidence of a manual trade."""
+    """Only report verified ownership. A third-party EA is not a manual trade."""
     owned, manual = [], 0
     known_ids = {n for b in records.values() for n in (b.ticket, b.position) if n}
     for item in items:
@@ -81,16 +82,25 @@ def classify(items, records):
     return owned, manual
 
 
-def require_free(items, records):
-    owned, _ = classify(items, records)
-    if owned:
-        raise ValueError("bot slot occupied")
-
-
-def follow_up(event, owned, *, now, received, started):
-    if len(owned) != 1 or event.get("symbol") != "XAUUSD":
+def management_target(items, records, ref):
+    """Resolve exactly one source before validating its ticket, ignoring unrelated trades."""
+    matches = [b for b in records.values() if ref and b.source == ref]
+    if len(matches) != 1:
+        raise ValueError("wrong management reference")
+    binding = matches[0]
+    ids = {binding.ticket, binding.position} - {0}
+    candidates = [item for item in items if item.tag == binding.tag
+                  or item.ticket in ids or item.position in ids]
+    owned, _ = classify(candidates, {binding.tag: binding})
+    if len(owned) != 1:
         raise ValueError("no unique bot ticket")
-    item, b = owned[0]
+    return owned[0]
+
+
+def follow_up(event, target, *, now, received, started):
+    if event.get("symbol") != "XAUUSD":
+        raise ValueError("no unique bot ticket")
+    item, b = target
     if not started <= b.received <= received <= now + 5 or now - received > 60:
         raise ValueError("stale management alert")
     if (not event.get("ref") or event["ref"] != b.source

@@ -14,15 +14,15 @@ FILES = """
 activity.py agent_demo.py bot-control.ps1 bot_status.py
 check_demo.py demo_pending_once.py demo_target.py desktop_panel.py
 enable-planb-check.ps1 entry_price.py first_run.py first_run_ui.py
-install-agent.ps1 link-ngrok-private.ps1 mt5_screen.py mt5_worker.py
+install-agent.ps1 link-ngrok-private.ps1 mt5_accounts.py mt5_screen.py mt5_worker.py
 order_management.py panel_state.py planb_actions.py planb_demo_check.py
 planb_order_once.py planb_pending.py planb.py planb_rehearsal.py
 preview_orders.py receiver.py releases.py session_confirmation.py
 setup-assistant.ps1 setup_panel.py setup-windows.ps1 signals.py
 start-receiver.ps1 status-shortcut.ps1 test_agent_demo.py test_bot_status.py
 test_castle_preview.py test_demo_target.py test_desktop_pending.py test_desktop_worker.py
-test_entry_price.py test_first_run_button.py test_first_run.py test_first_run_ui.py
-test_order_form.py test_panel.py test_planb_demo_check.py test_planb_examples.py
+test_desktop_recheck.py test_entry_price.py test_first_run_button.py test_first_run.py test_first_run_ui.py
+test_mt5_accounts.py test_order_form.py test_panel.py test_planb_demo_check.py test_planb_examples.py
 test_planb_order_once.py test_planb.py test_portable_policy.py test_session_start.py
 test_terminal_ready.py test_trading_clock.py test_worker.py trade_policy.py
 trading_clock.py watch_entry.py windows_power.py test_releases.py test_setup_panel.py

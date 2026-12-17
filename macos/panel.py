@@ -302,9 +302,9 @@ class Panel(QWidget):
                 self.api_ready = result
                 self.note.setText("ตรวจบัญชีแล้ว • " + self.state["account"])
                 self.tick()
-            elif action in ("preview", "bind"):
+            elif action in ("preview", "bind", "review_management"):
                 self.phase = "idle"
-                self.note.setText(result if action == "preview" else "ผูกบัญชีเดโมแล้ว")
+                self.note.setText("ผูกบัญชีเดโมแล้ว" if action == "bind" else result)
                 self.tick()
             elif action == "receive":
                 agent = self.agent
@@ -360,8 +360,10 @@ class Panel(QWidget):
         self.preview.setEnabled(idle and not s["issue"] and not s["real"])
         self.record.setEnabled(idle)
         self.copy.setEnabled(self.phase == "record")
-        self.start.setEnabled(bool(idle and not s["issue"] and s["identity"] and s["configured"]
-                                   and s["clock"] and s["clock"][0] == 1))
+        review = s.get("management_review")
+        self.start.setText("ตรวจผลจัดการไม้" if review else "เริ่มทำงาน")
+        self.start.setEnabled(bool(idle and not s["issue"] and s["identity"] and
+                                   (review or (s["configured"] and s["clock"] and s["clock"][0] == 1))))
         self.stop.setEnabled(self.phase in ("linking", "record", "arming", "trading"))
         headings = {"linking":"กำลังตรวจ HTTPS…", "record":"บันทึกอย่างเดียว", "arming":"ตรวจบัญชีก่อนเริ่ม",
                     "binding":"กำลังตรวจบัญชี MT5…" if s.get("bound") else "กำลังผูกบัญชีเดโม…", "preview":"กำลังซ้อม ไม่ส่งคำสั่ง", "stopping":"กำลังหยุด…",
@@ -419,6 +421,16 @@ class Panel(QWidget):
             return
         if trade and not self.start.isEnabled():
             return
+        review = self.state.get("management_review")
+        if trade and review:
+            identity = self.state["identity"]
+            if question(self, "ตรวจผลจัดการไม้", self.state["account"] + "\n" + review["label"] +
+                        "\nตรวจ Trade และ History แล้วใช่ไหม? ยืนยันเพื่อบันทึกเท่านั้น บอทยังหยุดอยู่"):
+                if self.phase == "idle" and self.state.get("identity") == identity and self.state.get("management_review") == review:
+                    self.phase = "reviewing"
+                    self.render()
+                    self.send("review_management", identity=identity, review=review)
+            return
         self.intent = self.state["identity"] if trade else ""
         self.next_manage = bool(trade and self.manage.isChecked() and self.manage.isEnabled()
                                 and self.api_identity == self.intent)
@@ -456,6 +468,7 @@ class Panel(QWidget):
         dialog = QMessageBox(QMessageBox.Warning, "ยืนยันบัญชีเงินจริง",
                              f"{self.state['account']}  /  CastleMarket-Server  /  GOLD\n"
                              "บอทจะส่งออเดอร์อัตโนมัติและอาจทำให้สูญเสียเงินได้\n"
+                             "แต่ละสัญญาณใหม่เปิดเพิ่มได้ แม้มีไม้บอท ไม้มือ หรือ Pending ค้างอยู่\n"
                              f"จัดการ CANCEL / BREAKEVEN {'เปิด' if self.next_manage else 'ปิด'}\n"
                              "ตรวจล็อตใน Alert แล้วยืนยันเฉพาะรอบนี้ภายใน 90 วินาที",
                              QMessageBox.Yes | QMessageBox.No, self)

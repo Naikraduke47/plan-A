@@ -68,7 +68,7 @@ class PendingSessionTests(unittest.TestCase):
 
     def status(self):
         with closing(self.journal.connect()) as db:
-            return [r[0] for r in db.execute("SELECT status FROM desktop_pending")]
+            return [r[0] for r in db.execute("SELECT status FROM desktop_pending ORDER BY receipt")]
 
     def test_restart_inside_bar_explains_skipped_prep_without_dispatch(self):
         from activity import reason_text
@@ -89,7 +89,25 @@ class PendingSessionTests(unittest.TestCase):
         self.click.assert_called_once()
         self.assertEqual(self.request.call_args.args[-1], Decimal("0.28"))
         self.assertEqual(self.form.setup_stop.call_args.args[0].lots, "0.28")
-        self.assertEqual(self.status(), ["placed"])
+        self.assertEqual(self.status(), ["placed", "skipped"])
+
+    def test_new_prep_refs_in_same_bar_are_independent(self):
+        self.match.side_effect = [987,988]
+        for ref in ("a","b","a"):
+            planb.record(self.journal,dict(self.event,ref=ref,sent=self.bar+2))
+        self.feed.poll(lambda: False)
+        self.assertEqual(self.click.call_count, 2)
+        tags = [c.args[0].tag for c in self.form.setup_stop.call_args_list]
+        self.assertEqual(len(set(tags)),2)
+        self.assertEqual(self.status(), ["placed","placed","skipped"])
+
+    def test_unreferenced_prep_deduplicates_equivalent_levels_only(self):
+        self.match.side_effect = [987,988]
+        for entry in ("3000","3000.00","3001"):
+            planb.record(self.journal,dict(self.event,entry=entry))
+        self.feed.poll(lambda: False)
+        self.assertEqual(self.click.call_count, 2)
+        self.assertEqual(self.status(), ["placed","skipped","placed"])
 
     def test_invalid_prep_lots_skip_without_opening_form(self):
         planb.record(self.journal, dict(self.event, lots="0"))

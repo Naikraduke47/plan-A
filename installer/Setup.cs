@@ -16,7 +16,7 @@ class Setup {
             if (hex != "@@HASH@@") throw new InvalidDataException("Invalid package");
             stream.Position = 0;
             using(var zip = new ZipArchive(stream, ZipArchiveMode.Read)) {
-                foreach(string name in new [] {"setup-assistant.ps1","setup_panel.py","bot_status.py",
+                foreach(string name in new [] {"setup-assistant.ps1","setup_panel.py","mt5_accounts.py","bot_status.py",
                         "setup-windows.ps1","requirements-windows.txt","trade_policy.py","VERSION"}) {
                     if(zip.GetEntry(name)==null) throw new InvalidDataException(name);
                 }

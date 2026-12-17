@@ -98,6 +98,7 @@ class Bridge:
         active = bool(self.worker and self.worker.is_alive())
         mode = s.mode if active or s.mode == "review" else "stopped"
         return dict(mode=mode, active=active, account=s.terminal.account, issue=s.terminal.issue,
+                    management_review=s.details.get("management_review"),
                     real=s.terminal.real, identity=s.terminal.identity, health=s.health,
                     bound=s.rows["บัญชีที่ตั้งไว้"][0] == 1, configured=s.configured, clock=self.clock,
                     counts=panel_state.counts(s), last=panel_state.last_order(s),
@@ -164,6 +165,9 @@ class Bridge:
             return self.status()
         if action == "account" and not self.serving and not self.worker:
             return check_account(msg["identity"])
+        if action == "review_management" and not self.serving and not self.worker:
+            from order_management import acknowledge_review
+            return acknowledge_review(STATE, msg["identity"], msg["review"])
         if action == "bind" and not self.serving:
             return first_run.bind_open_demo()
         if action == "preview" and not self.serving:

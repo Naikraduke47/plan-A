@@ -53,6 +53,16 @@ class StatusTest(TestCase):
         self.assertEqual(data["บัญชีที่ตั้งไว้"][0], 0)
         self.assertFalse(self.state.exists())
 
+    def test_test_receipt_is_specific_to_id_and_start_time(self):
+        path = self.state.parent / "alerts.sqlite3"
+        journal = Journal(path)
+        now = time.time()
+        for key in ("tv-test-1","tv-test-2"):
+            journal.accept(Probe(key, now), "capture")
+        self.assertEqual(status.latest_test(path,"tv-test-1",now)[1],"tv-test-1")
+        self.assertIsNone(status.latest_test(path,"tv-test-1",now+10))
+        self.assertIsNone(status.latest_test(path,"tv-test-3",now))
+
     def test_only_tagged_demo_is_shown_without_identifiers(self):
         self.state.mkdir()
         path = self.state / "alerts.sqlite3"
