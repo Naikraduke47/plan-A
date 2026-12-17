@@ -1,6 +1,5 @@
 """Handle fresh M3 PREP alerts in a user-started session, with broker-side expiration."""
 from contextlib import closing
-from dataclasses import replace
 from datetime import datetime, timezone
 import json
 import time
@@ -17,7 +16,26 @@ import planb
 from demo_target import local_target
 from mt5_screen import FIELD_IDS, OrderForm, Desktop, dec, ensure, mt5
 from planb_demo_check import BAR_SECONDS, expiry_utc, pending_request
-from signals import Signal, number
+from signals import Signal, check_signal_time, number
+
+
+def setup_levels(event):
+    return tuple(format(number(event[k]).normalize(), "f") for k in ("entry", "sl", "tp", "lots"))
+
+
+def mixed_delivery(db, account, bar, event):
+    """Identical PREP with and without Ref-ID is ambiguous. Keep independent IDs distinct."""
+    rows = db.execute("""SELECT r.event_json FROM desktop_pending p
+        JOIN planb_receipts r ON r.id=p.receipt
+        WHERE p.account_key=? AND p.status IN ('placed','submitting','preparing')
+          AND r.received_utc>=? AND r.received_utc<?""", (account, bar, bar + BAR_SECONDS))
+    for row in rows:
+        prior = json.loads(row[0])
+        if (bool(prior.get('ref')) != bool(event.get('ref'))
+                and prior['side'] == event['side'] and prior['symbol'] == event['symbol']
+                and setup_levels(prior) == setup_levels(event)):
+            return True
+    return False
 
 
 class StopForm(OrderForm):
@@ -134,9 +152,11 @@ class PendingFeed:
         self.account_key = local_target().identity
         planb.initialize(journal)
         with closing(journal.connect()) as db:
+            db.execute("CREATE INDEX IF NOT EXISTS prep_receipt_time ON planb_receipts(received_utc)")
             db.execute("""CREATE TABLE IF NOT EXISTS desktop_pending (
                 tag TEXT PRIMARY KEY, account_key TEXT NOT NULL, receipt INTEGER NOT NULL,
                 status TEXT NOT NULL, request TEXT NOT NULL, note TEXT NOT NULL)""")
+            db.execute("CREATE INDEX IF NOT EXISTS pending_by_account ON desktop_pending(account_key,status,receipt)")
             # Row IDs also exclude old observations stamped in the future by a bad clock.
             self.cursor = db.execute("SELECT COALESCE(MAX(id),0) FROM planb_receipts").fetchone()[0]
             for row in db.execute("SELECT * FROM desktop_pending WHERE status='submitting'"):
@@ -166,36 +186,46 @@ class PendingFeed:
 
     def prepare(self, db, row, event, stopped):
         received = row["received_utc"]
-        # A single M3 setup per pinned symbol and bar. Retries and conflicting
-        # messages for the same bar cannot submit a second pending order.
         bar = int(received) // BAR_SECONDS * BAR_SECONDS
-        if bar < self.started:
-            # Record the skipped receipt separately. Never reserve an order tag.
+        def skip(reason):
             db.execute("""INSERT OR IGNORE INTO desktop_pending
-                          VALUES(?,?,?,'skipped','{}','bar before start')""",
-                       (f"skip-{row['id']}", self.account_key, row["id"]))
+                          VALUES(?,?,?,'skipped','{}',?)""",
+                       (f"skip-{row['id']}", self.account_key, row["id"], reason))
+
+        if bar < self.started:
+            skip("bar before start")
             return
-        key = f"pending@{self.account_key}/{bar}"
-        signal = Signal(key, "GOLD", event["side"], received, "", event["sl"], event["tp"], event["entry"])
-        # Validate the embedded time before reserving the slot for this bar.
         try:
             expiry_utc(event["expires_thai"], received, time.time())
-        except ValueError:
+            lots = number(event["lots"])
+            if event.get("ref"):
+                check_signal_time(event["sent"])
+                ensure(event["sent"] >= self.started and int(event["sent"]) // BAR_SECONDS == bar // BAR_SECONDS,
+                       "stale management alert")
+                key = f"pending@{self.account_key}/ref/{event['ref']}"
+            else:
+                # Legacy PREP has no event ID. Equivalent prices and volume in this
+                # M3 bar are one setup, even when trailing decimal zeros differ.
+                levels = setup_levels(event)
+                key = f"pending@{self.account_key}/{bar}/{event['side']}/" + "/".join(levels)
+            if mixed_delivery(db, self.account_key, bar, event):
+                skip("duplicate PREP mixed reference")
+                return
+        except ValueError as exc:
+            skip(str(exc))
             return
+        signal = Signal(key, "GOLD", event["side"], received, str(lots), event["sl"], event["tp"], event["entry"])
         tag = signal.tag
         if db.execute("INSERT OR IGNORE INTO desktop_pending VALUES(?,?,?,'preparing','{}','')",
                       (tag, self.account_key, row["id"])).rowcount != 1:
+            skip("duplicate PREP")
             return
         form, dispatched = None, False
         try:
             if event.get("ref"):
                 from trade_policy import bindings
-                ensure(event["sent"] >= self.started and int(event["sent"]) // BAR_SECONDS == bar // BAR_SECONDS,
-                       "stale management alert")
                 ensure(all(b.source != event["ref"] for b in bindings(db, self.account_key).values()),
                        "duplicate management reference")
-            lots = number(event["lots"])
-            signal = replace(signal, lots=str(lots))
             req = pending_request(self.broker, event, received, lots)
             checked = mt5.order_check(req)
             ensure(checked and checked.retcode == 0, "broker pending preflight rejected")
@@ -211,7 +241,11 @@ class PendingFeed:
             self.broker.account()
             ensure(not stopped(), "worker stopped")
             db.execute("UPDATE desktop_pending SET status='submitting',request=? WHERE tag=?", (json.dumps(req), tag))
+            form.verify_stop(signal, req["expiration"])
             ensure(not stopped(), "worker stopped")
+            expiry_utc(event["expires_thai"], received, time.time())
+            if event.get("ref"):
+                check_signal_time(event["sent"])
             dispatched = True
             win32gui.SendMessageTimeout(form.submit, win32con.BM_CLICK, 0, 0, win32con.SMTO_ABORTIFHUNG, 1500)
             deadline = time.monotonic() + 8

@@ -28,7 +28,7 @@ def needs_setup(runtime):
     return False
 
 
-def inspect_connected_account(terminal, *, demo_only=True):
+def inspect_connected_account(terminal, *, demo_only=True, require_management=False):
     import MetaTrader5 as mt5
 
     if not terminal.is_absolute() or terminal.name.lower() != "terminal64.exe" or not terminal.is_file():
@@ -51,6 +51,8 @@ def inspect_connected_account(terminal, *, demo_only=True):
             raise ValueError("รองรับเฉพาะ Castle Market กรุณาเลือก CastleMarket-Server แล้วเปิดกราฟ GOLD")
         if account.margin_mode != mt5.ACCOUNT_MARGIN_MODE_RETAIL_HEDGING or not account.trade_allowed:
             raise ValueError("เลือกบัญชีแบบ Hedging ที่มีสิทธิ์เทรด")
+        if require_management and not (info.trade_allowed and not info.tradeapi_disabled and account.trade_expert):
+            raise ValueError("ยังไม่มีสิทธิ์จัดการไม้ผ่าน API")
         return DemoTarget(account.login, terminal, account.server, kinds[account.trade_mode])
     finally:
         mt5.shutdown()

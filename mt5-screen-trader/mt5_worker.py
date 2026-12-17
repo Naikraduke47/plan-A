@@ -33,7 +33,7 @@ def worker_lock(state):
 
 def process(journal, signal, mode, broker, form_factory, stopped, confirm_seconds=8,
             max_adverse_points=None, desktop_target=None, clock_check=None):
-    phase, form = "preparing", None
+    phase, form, dispatch_allowed = "preparing", None, False
     price_note = ""
 
     def check_price():
@@ -47,7 +47,7 @@ def process(journal, signal, mode, broker, form_factory, stopped, confirm_second
         return f"{note} entry={signal.entry} age_s={age:.3f}"
 
     def authorize_dispatch():
-        nonlocal phase, price_note
+        nonlocal phase, price_note, dispatch_allowed
         if max_adverse_points is not None:
             price_note = check_price()
         else:
@@ -62,6 +62,17 @@ def process(journal, signal, mode, broker, form_factory, stopped, confirm_second
         else:
             journal.mark(signal.signal_id, phase, "submitting", signal.tag + " " + price_note)
         phase = "submitting"
+        # A stop or account change may arrive while SQLite commits the reservation.
+        if desktop_target:
+            form.verify(signal)
+            if max_adverse_points is not None:
+                price_note = check_price()
+            else:
+                broker.validate(signal)
+        if stopped():
+            raise ValueError("worker stopped")
+        signal.fresh()
+        dispatch_allowed = True
 
     try:
         if max_adverse_points is not None and signal.entry is None:
@@ -91,6 +102,7 @@ def process(journal, signal, mode, broker, form_factory, stopped, confirm_second
         if max_adverse_points is None and desktop_target is None and clock_check is None:
             journal.mark(signal.signal_id, phase, "submitting", signal.tag)
             phase = "submitting"
+            dispatch_allowed = True
             form.click(signal)
         else:
             form.click(signal, before_dispatch=authorize_dispatch)
@@ -112,12 +124,12 @@ def process(journal, signal, mode, broker, form_factory, stopped, confirm_second
             time.sleep(0.25)
     except Exception as exc:
         reason = str(exc) or type(exc).__name__
-        if phase == "preparing" and form is not None:
+        if not dispatch_allowed and form is not None:
             try:
                 form.cancel()
             except Exception as cleanup:
                 reason += f"; check open form: {cleanup}"
-        journal.mark(signal.signal_id, phase, "uncertain" if phase == "submitting" else "skipped", reason)
+        journal.mark(signal.signal_id, phase, "uncertain" if dispatch_allowed else "skipped", reason)
 
 
 def run(state, mode, max_adverse_points=None):
@@ -242,7 +254,8 @@ def run_desktop(state, session, *, confirm=None, manage=None):
                     return True
                 clock.check()
                 broker.account()
-                return False
+                # A stop may have arrived during the clock or MT5 round trip.
+                return stop.exists()
 
             while not stop.exists():
                 # Revalidate even while paused. A different account requires a new Start.

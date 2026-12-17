@@ -99,6 +99,7 @@ class Journal:
                  heartbeat REAL NOT NULL, state TEXT NOT NULL, details TEXT NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS desktop_submissions
                 (signal_id TEXT PRIMARY KEY, account_key TEXT NOT NULL, lots TEXT NOT NULL)""")
+            db.execute("CREATE INDEX IF NOT EXISTS submitted_by_account ON desktop_submissions(account_key)")
             db.execute("""CREATE TABLE IF NOT EXISTS desktop_events (
                 id INTEGER PRIMARY KEY, session TEXT NOT NULL, account_key TEXT NOT NULL,
                 received REAL NOT NULL, signal_id TEXT, receipt INTEGER)""")
@@ -117,6 +118,13 @@ class Journal:
     def submit_desktop(self, signal, target, note):
         with closing(self.connect()) as db:
             db.execute("BEGIN IMMEDIATE")
+            # PREP and Market share the Ref-ID used by subsequent management alerts.
+            if (db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='desktop_pending'").fetchone()
+                    and db.execute("""SELECT 1 FROM desktop_pending p JOIN planb_receipts r ON r.id=p.receipt
+                        WHERE p.account_key=? AND p.status IN ('placed','submitting')
+                        AND json_extract(r.event_json,'$.ref')=? LIMIT 1""",
+                        (target.identity, signal.signal_id.removeprefix("market@"))).fetchone()):
+                raise ValueError("duplicate management reference")
             if db.execute("UPDATE signals SET status='submitting',note=?,updated=? WHERE id=? AND status='preparing'",
                           (note[:500], time.time(), signal.signal_id)).rowcount != 1:
                 raise RuntimeError("unexpected desktop submission state")
@@ -204,6 +212,14 @@ class Journal:
         with closing(self.connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT * FROM signals WHERE id=?", (signal.signal_id,)).fetchone()
+            # Preserve existing journal IDs and broker tags, but deduplicate the two
+            # encodings of a Market event within the same write transaction.
+            if not row and isinstance(signal, Signal) and not signal.signal_id.startswith("planb@"):
+                sid = signal.signal_id
+                alias = sid.removeprefix("market@") if sid.startswith("market@") else "market@" + sid
+                row = db.execute("SELECT * FROM signals WHERE id=?", (alias,)).fetchone()
+                if row:
+                    body = json.dumps(dict(data, signal_id=alias), sort_keys=True)
             if row:
                 if body != row["payload"]:
                     raise FileExistsError("signal_id already used with different data")

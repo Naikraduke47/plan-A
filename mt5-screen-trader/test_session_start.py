@@ -114,6 +114,16 @@ class StartSession(unittest.TestCase):
         self.assertEqual(self.mode(), "capture")
         self.feed.assert_not_called()
 
+    def test_management_must_be_available_before_arming(self):
+        self.account.trade_mode = mt5.ACCOUNT_TRADE_MODE_DEMO
+        self.account.trade_expert = False
+        info = SimpleNamespace(path=str(self.state),connected=True,trade_allowed=True,tradeapi_disabled=False)
+        with patch.object(mt5,"terminal_info",return_value=info):
+            with self.assertRaisesRegex(ValueError,"API"):
+                run_desktop(self.state,self.session,manage=True)
+        self.feed.assert_not_called()
+        self.assertEqual(self.mode(),"capture")
+
     def test_other_server_contest_and_closed_terminal_rejected(self):
         self.account.server = "Other"
         with self.assertRaisesRegex(ValueError, "Castle"):

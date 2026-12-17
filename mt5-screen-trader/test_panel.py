@@ -111,6 +111,40 @@ class PanelTest(TestCase):
         self.assertIsNone(details["positions"])
         self.assertIsNone(details["orders"])
 
+    def test_management_review_is_explicit_account_scoped_and_never_starts(self):
+        from order_management import pending_review, acknowledge_review
+        from bot_status import inspect_state
+        state = Path(self.enterContext(tempfile.TemporaryDirectory())) / "receiver"
+        state.mkdir()
+        (state / "mt5-worker.stop").touch()
+        journal = Journal(state / "alerts.sqlite3")
+        with closing(journal.connect()) as db:
+            db.execute("CREATE TABLE management(receipt,account_key,tag,action,status,note)")
+            db.execute("INSERT INTO management VALUES(1,?,'tag','cancel','uncertain',?)",
+                       (self.account,'{"ticket":123456789}'))
+        self.enterContext(patch("bot_status.build_opener")).return_value.open.side_effect = OSError()
+        self.enterContext(patch("bot_status.needs_setup",return_value=False))
+        self.enterContext(patch("bot_status.read_target"))
+        screen = self.enterContext(patch("bot_status.mt5_status",return_value=self.s.terminal))
+        snapshot = inspect_state(state)
+        self.assertEqual(control(snapshot,None)[0],"Review")
+        review = snapshot.details["management_review"]
+        self.assertIn("6789", review["label"])
+        self.assertNotIn("12345", review["label"])
+        screen.return_value = replace(self.s.terminal,identity="a"*64)
+        with self.assertRaises(ValueError):
+            acknowledge_review(state,self.account,review)
+        screen.return_value = self.s.terminal
+        with patch("MetaTrader5.order_send") as send, patch("panel_state.run_control") as start:
+            acknowledge_review(state,self.account,review)
+            send.assert_not_called()
+            start.assert_not_called()
+        self.assertIsNone(pending_review(journal.path,self.account))
+        with closing(journal.connect()) as db:
+            self.assertEqual(db.execute("SELECT status FROM management").fetchone()[0],"owner_reviewed")
+        with self.assertRaises(ValueError):
+            acknowledge_review(state,self.account,review)
+
     def test_switch_during_review_does_not_start_new_account(self):
         from desktop_panel import Panel
         p = object.__new__(Panel)

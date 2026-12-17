@@ -173,6 +173,8 @@ class Panel:
             title, level, hint = "กำลังเริ่มทำงาน…", 0, "กำลังตรวจบัญชีและระบบรับสัญญาณ"
         elif self.notice:
             hint, level = self.notice, 2
+        elif s.details.get("management_review"):
+            hint = s.details["management_review"]["label"]
         elif s.mode == "stopped" and not terminal.issue and s.details.get("account_key") and self.clock and self.clock[0] == 1 and s.configured:
             hint = "การหยุดบอทไม่ปิดหรือยกเลิกไม้ใน MT5"
             if terminal.real:
@@ -203,7 +205,7 @@ class Panel:
             self.sync.pack(before=self.button, fill="x")
         else:
             self.sync.pack_forget()
-        if self.awaiting or time.monotonic() < self.block_until:
+        if self.awaiting or "Review" in self.tasks or time.monotonic() < self.block_until:
             action = ""
         self.action = action
         color = RED if action == "Stop" else AMBER if action == "Review" else GREEN
@@ -218,6 +220,22 @@ class Panel:
         self.pressed = None
         if action == "Review":
             reviewed = (self.s.terminal.identity, self.s.session, self.s.stop_token)
+            pending = self.s.details.get("management_review")
+            if pending:
+                from order_management import acknowledge_review
+                if not messagebox.askokcancel("ตรวจผลจัดการไม้",
+                        self.s.terminal.account + "\n" + pending["label"] +
+                        "\n\nตรวจ Trade และ History ของไม้นี้แล้วใช่ไหม? หากไม่แน่ใจให้ยกเลิก"
+                        "\nตกลงเพื่อบันทึกว่าเจ้าของตรวจแล้ว บอทจะยังหยุดอยู่และไม่ส่งซ้ำ",
+                        default="cancel", parent=self.root):
+                    return
+                if (self.action != action or self.s.details.get("management_review") != pending
+                        or reviewed != (self.s.terminal.identity, self.s.session, self.s.stop_token)):
+                    return
+                self.block_until = time.monotonic() + 0.75
+                self.tasks["Review"] = (self.generation, self.pool.submit(acknowledge_review, STATE, reviewed[0], pending))
+                self.render()
+                return
             if not messagebox.askokcancel("ตรวจสอบก่อนเริ่มใหม่",
                     "ตรวจรายการและประวัติใน MT5 แล้วหรือยัง?\nหากไม่แน่ใจ ให้ยกเลิกและขอความช่วยเหลือ\n"
                     "กดตกลงเพื่อเริ่มบอทรอบใหม่", default="cancel", parent=self.root):
@@ -255,7 +273,7 @@ class Panel:
             changed = True
             failed = future.exception() is not None
             result = None if failed else future.result()
-            if name in ("Start", "Stop"):
+            if name in ("Start", "Stop", "Review"):
                 if key != self.generation:
                     continue
                 self.notice = "ตรวจผลไม่ได้ กรุณาตรวจ MT5" if failed else result

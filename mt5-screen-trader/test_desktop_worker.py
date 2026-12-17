@@ -34,13 +34,66 @@ class DesktopTests(unittest.TestCase):
         return (f"BUY SIGNAL: XAUUSD\nEntry: 3000\nSL: 2990\nTP: 3010\nLot Size: 0.28\n"
                 f"Signal-ID: {key}\nSent-At: {stamp}")
 
-    def post(self, msg):
+    def post(self, msg, media="text/plain"):
         body = msg.encode()
         env = {"PATH_INFO": self.route, "REMOTE_ADDR": min(SENDERS), "wsgi.url_scheme": "https",
-               "REQUEST_METHOD":"POST", "CONTENT_TYPE":"text/plain", "CONTENT_LENGTH":str(len(body)),
+               "REQUEST_METHOD":"POST", "CONTENT_TYPE":media, "CONTENT_LENGTH":str(len(body)),
                "wsgi.input":io.BytesIO(body)}
         response = self.app(env, lambda code, headers: None)
         return json.loads(b"".join(response))["result"]
+
+    def test_one_order_per_market_event_even_across_formats_with_existing_trades(self):
+        from mt5_screen import check_available
+        from order_management import DesktopBook
+        self.journal.desktop_update(self.session, self.now - 1, "running", {}, "demo")
+        broker, api, form = Mock(symbol="GOLD"), Mock(), Mock()
+        broker.desktop_book = DesktopBook(api, self.journal, broker, self.target, False)
+        broker.validate.side_effect = lambda *a, **kw: check_available(broker)
+        broker.confirm.side_effect = ["order=11 deal=12 position=11", "order=21 deal=22 position=21"]
+        manual = SimpleNamespace(symbol="GOLD", ticket=1, identifier=1, comment="", magic=0,
+                                 type=api.POSITION_TYPE_BUY, reason=api.POSITION_REASON_CLIENT,
+                                 volume=.3, price_open=3000, sl=2990, tp=3010)
+        api.positions_get.return_value = (manual,)
+        api.orders_get.return_value = (SimpleNamespace(**dict(vars(manual),ticket=2,volume_current=.1,
+            type=api.ORDER_TYPE_BUY_STOP,reason=api.ORDER_REASON_CLIENT)),)
+        def click(signal, before_dispatch):
+            before_dispatch()
+            api.positions_get.return_value += (SimpleNamespace(**dict(vars(manual),
+                ticket=11,identifier=11,comment=signal.tag,volume=.28)),)
+        form.click.side_effect = click
+        for key in ("first", "second"):
+            data = dict(signal_id=key, sent_at=datetime.fromtimestamp(self.now, timezone.utc).isoformat(),
+                        symbol="GOLD", side="BUY", lots="0.28", entry=3000, sl=2990, tp=3010)
+            deliveries = [(self.text(key,self.now),"text/plain"),(json.dumps(data),"application/json")]
+            if key == "second":
+                deliveries.reverse()
+            self.assertEqual(self.post(*deliveries[0]), "queued")
+            self.assertEqual(self.post(*deliveries[1]), "duplicate")
+            signal = self.journal.next("demo")
+            process(self.journal, signal, "demo", broker, lambda: form, lambda: False, desktop_target=self.target)
+            self.assertEqual(self.journal.recent()[0]["status"], "filled")
+            self.assertEqual(self.post(json.dumps(dict(data,lots="0.29")), "application/json"),
+                             "signal_id already used with different data")
+            self.assertIsNone(self.journal.next("demo"))
+        self.assertEqual(form.click.call_count, 2)
+        self.journal.restart()
+        self.assertEqual(self.post(self.text("second",self.now)), "duplicate")
+        api.order_send.assert_not_called()
+
+    def test_stop_during_journal_commit_prevents_dispatch(self):
+        self.journal.desktop_update(self.session, self.now - 1, "running", {}, "demo")
+        self.post(self.text("stop-commit", self.now))
+        signal = self.journal.next("demo")
+        form, clicked = Mock(), Mock()
+        def click(s, before_dispatch):
+            before_dispatch()
+            clicked()
+        form.click.side_effect = click
+        process(self.journal, signal, "demo", Mock(), lambda: form,
+                lambda: self.journal.recent()[0]["status"] == "submitting", desktop_target=self.target)
+        clicked.assert_not_called()
+        form.cancel.assert_called_once()
+        self.assertEqual(self.journal.recent()[0]["status"], "skipped")
 
     def test_restart_never_replays_and_only_new_deduplicated_alert_trades(self):
         a = self.text("a", self.now)
