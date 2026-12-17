@@ -14,7 +14,9 @@ def main():
     parser.add_argument("--test-id", required=True, help="fresh TradingView TEST signal_id")
     args = parser.parse_args()
     flag = "--demo-orders" if args.demo_orders else "--demo-once"
-    return subprocess.call(command("-m", "agent_demo", flag, "--test-id", args.test_id),
+    from install import exclusive, SUPPORT
+    with exclusive(SUPPORT / "demo.lock"):
+        return subprocess.call(command("-m", "agent_demo", flag, "--test-id", args.test_id),
                            cwd=ROOT, env=wine_env())
 
 

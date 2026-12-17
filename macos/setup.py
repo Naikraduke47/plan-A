@@ -77,6 +77,14 @@ def shortcut():
     launcher = contents / "MacOS/Zuus"
     identifier = "com.naikraduke.nong-zuus"
     info = contents / "Info.plist"
+    from distribution import check
+    for path in (app, contents, launcher.parent, launcher, info, launcher.with_suffix(".new")):
+        check(path)
+    if launcher.with_suffix(".new").exists():
+        raise RuntimeError("พบไฟล์ชื่อซ้ำ")
+    if launcher.exists() and not (launcher.read_bytes().startswith(b"#!/bin/zsh\nset -e\numask 077\ncd ")
+                                  and launcher.read_bytes().endswith(b"\nexec .venv/mac/bin/python -B macos/panel.py\n")):
+        raise RuntimeError("พบไอคอนที่ถูกแก้ไข")
     if app.exists() and (not info.is_file() or plistlib.loads(info.read_bytes()).get("CFBundleIdentifier") != identifier):
         raise RuntimeError("พบแอปอื่นชื่อ NONG ZUUS.app กรุณาแยกชื่อก่อน")
     launcher.parent.mkdir(parents=True, exist_ok=True)
@@ -97,4 +105,5 @@ if __name__ == "__main__":
     import keyring
     import panel
     install()
-    shortcut()
+    if "--stage" not in sys.argv:
+        shortcut()

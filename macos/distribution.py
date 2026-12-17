@@ -1,0 +1,165 @@
+"""Installed files are private to this user. Never recurse through a link."""
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import stat
+
+
+def payload(source):
+    names = (source / "macos/payload.txt").read_text(encoding="utf-8").splitlines()
+    required = {"Setup Bot.command", "Uninstall Bot.command", "macos/payload.txt",
+                "macos/requirements.txt", "macos/README.md", "mt5-screen-trader/VERSION",
+                "mt5-screen-trader/ngrok-record-only.yml", "mt5-screen-trader/demo-target.example.json",
+                "mt5-screen-trader/TradingView-test.json"}
+    required.update("macos/" + name + ".py" for name in
+                    ("bridge", "install", "panel", "runtime", "setup", "setup_guide", "mac_accounts",
+                     "wine_profile", "account_table", "uninstall", "timed_demo", "distribution", "mac_service"))
+    required.update("mt5-screen-trader/" + name + ".py" for name in
+                    ("agent_demo", "mt5_accounts", "mt5_worker", "self_service", "entry_price", "panel_state"))
+    if not required.issubset(names) or len(names) != len(set(names)):
+        raise ValueError("incomplete payload")
+    for name in names:
+        if name not in required and not re.fullmatch(r"(macos|mt5-screen-trader)/[a-zA-Z0-9_]+\.py", name):
+            raise ValueError("unexpected file")
+        src = source / name
+        if src.resolve() != source.resolve() / name or not src.is_file():
+            raise ValueError("missing or linked source: " + name)
+    return names
+
+
+def copy_payload(source, target):
+    import shutil
+    for name in payload(source):
+        dst = target / name
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / name, dst)
+        if name.endswith(".command"):
+            dst.chmod(0o755)
+        if digest(dst) != digest(source / name):
+            raise ValueError("copy verification failed")
+
+
+def check(path):
+    if path.is_symlink() or (path.exists() and (path.stat().st_uid != os.getuid()
+                            or (path.is_file() and path.stat().st_nlink != 1))):
+        raise ValueError("unsafe file owner or link")
+    if path.resolve() != path.absolute():
+        raise ValueError("unexpected path")
+
+
+def digest(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def fingerprint(path):
+    st = path.lstat()
+    if st.st_uid != os.getuid() or st.st_nlink != 1:
+        return None
+    if stat.S_ISLNK(st.st_mode):
+        return "link:" + os.readlink(path)
+    if stat.S_ISREG(st.st_mode):
+        return digest(path)
+
+
+def icon_files():
+    base = Path.home() / "Desktop/NONG ZUUS.app/Contents"
+    return [base / "Info.plist", base / "MacOS/Zuus"]
+
+
+def receipt(root):
+    return root.parent / (root.name + ".json")
+
+
+def record(root):
+    files = {}
+    for path in root.rglob("*"):
+        if path.is_symlink() or path.is_file():
+            value = fingerprint(path)
+            if value:
+                files[path.relative_to(root).as_posix()] = value
+        elif path.is_dir():
+            files[path.relative_to(root).as_posix()] = "directory"
+    with receipt(root).open("x") as f:
+        json.dump(files, f)
+
+
+def remove_files(root, files):
+    pending = set()
+    kept = 0
+    for name, value in files.items():
+        rel = PurePosixPath(name)
+        if rel.is_absolute() or ".." in rel.parts or not rel.parts:
+            raise ValueError("invalid manifest path")
+        path = root / rel
+        if path.parent.resolve() != path.parent or path.parent.relative_to(root).parts != rel.parts[:-1]:
+            kept += 1
+            continue
+        try:
+            if value == "directory":
+                if path.is_dir() and not path.is_symlink() and path.stat().st_uid == os.getuid():
+                    pending.add(path)
+                else:
+                    kept += 1
+                continue
+            actual = fingerprint(path)
+            if not actual or actual != value:
+                kept += 1
+                continue
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            kept += 1
+    for directory in sorted(pending, key=lambda p: -len(p.parts)):
+        try:
+            if directory.resolve() == directory and directory.stat().st_uid == os.getuid():
+                directory.rmdir()
+        except OSError:
+            pass
+    return kept
+
+
+def uninstall(support):
+    versions = support / "versions"
+    check(support)
+    check(versions)
+    if not versions.is_dir():
+        return 0
+    kept = 0
+    for manifest in versions.glob("mac-*.json"):
+        check(manifest)
+        if not re.fullmatch(r"mac-[a-z0-9_]{8}\.json", manifest.name):
+            continue
+        root = manifest.with_suffix("")
+        check(root)
+        files = json.loads(manifest.read_text())
+        if any(name not in ("Setup Bot.command","Uninstall Bot.command","macos","mt5-screen-trader",".venv") and
+               not name.startswith(("macos/", "mt5-screen-trader/", ".venv/")) for name in files):
+            raise ValueError("unexpected manifest")
+        kept += remove_files(root, files)
+        manifest.unlink()
+        try:
+            root.rmdir()
+        except OSError:
+            kept += 1
+    icon = support / "launcher.json"
+    check(icon)
+    if icon.is_file():
+        hashes = json.loads(icon.read_text())
+        paths = icon_files()
+        if len(hashes) == len(paths) and all(p.is_file() and p.resolve() == p and fingerprint(p) == h
+                                             and h for p,h in zip(paths, hashes)):
+            for path in reversed(paths):
+                path.unlink()
+            for path in (paths[1].parent, paths[0].parent, paths[0].parent.parent):
+                try:
+                    path.rmdir()
+                except OSError:
+                    kept += 1
+            icon.unlink()
+        else:
+            kept += 1
+    return kept

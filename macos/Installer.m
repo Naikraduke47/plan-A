@@ -37,6 +37,7 @@ int main(void) {
         NSDictionary *reasons = @{@20:@"ติดตั้ง Python 3.11–3.14 จากหน้าที่เปิดให้ แล้วลองอีกครั้ง",
                                   @21:@"ติดตั้ง MetaTrader 5 ใน Applications แล้วเปิดครั้งแรก",
                                   @22:@"รอ MetaTrader 5 เตรียม Wine เสร็จ แล้วเปิดตัวติดตั้งใหม่",
+                                  @24:@"ต้องใช้ macOS 13 ขึ้นไป และ Rosetta บน Apple Silicon",
                                   @23:@"กรุณาออกจาก NONG ZUUS ตรวจพอร์ต 8765 และ 4040 และสิทธิ์เข้าถึง Desktop"};
         result.informativeText = reasons[@(code)] ?: (code ? @"ตรวจอินเทอร์เน็ต สิทธิ์เข้าถึง Desktop และการติดตั้ง MT5 แล้วลองใหม่" : @"");
         [result runModal];

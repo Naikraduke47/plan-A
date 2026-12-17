@@ -33,6 +33,7 @@ class Accounts(TestCase):
         self.saved = root / "demo-target.json"
         self.original = json.dumps(dict(login=self.a.login, terminal=str(self.path)))
         self.saved.write_text(self.original)
+        self.enterContext(patch.object(ac, "terminal_windows", return_value={self.path: 11}))
         self.window = self.enterContext(patch.object(ac, "window", return_value=(11, 13)))
         self.nav = self.enterContext(patch.object(ac, "navigator", return_value=[self.a.login, self.b.login]))
         self.enterContext(patch("win32gui.GetWindowText", side_effect=lambda _:
@@ -50,6 +51,7 @@ class Accounts(TestCase):
         self.addCleanup(send.assert_not_called)
         self.picker = ac.Picker(self.state)
         self.bridge = object.__new__(Bridge)
+        self.bridge.demo = None
         self.bridge.picker = self.picker
         self.bridge.worker = self.bridge.serving = self.bridge.challenge = None
 
@@ -73,6 +75,19 @@ class Accounts(TestCase):
 
     def switch(self, token, confirmed=True):
         return self.bridge.handle(dict(action="switch_account", token=token, confirmed=confirmed))
+
+    def test_prebind_discovery_and_damaged_pin(self):
+        self.saved.write_text("{")
+        with self.assertRaises(ac.AccountError):
+            ac.discover(self.state)
+        self.saved.unlink()
+        found = ac.discover(self.state)
+        self.assertFalse(found.bound)
+        self.assertFalse(self.saved.exists())
+        self.assertEqual(len(found.rows), 2)
+        for windows in ({}, {self.path:11, self.root / "other":22}):
+            with patch.object(ac, "terminal_windows", return_value=windows), self.assertRaises(ac.AccountError):
+                ac.discover(self.state)
 
     def test_round_trip_does_not_rebind_or_retry(self):
         for dest in (self.b, self.a):

@@ -83,7 +83,7 @@ class InstallTest(unittest.TestCase):
 
     def test_fresh_and_upgrade_keep_profile(self):
         with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp)
+            home = Path(tmp).resolve()
             src = home / "source"
             src.mkdir()
             data = home / "profile"
@@ -91,7 +91,9 @@ class InstallTest(unittest.TestCase):
             with patch.object(Path, "home", return_value=home):
                 for version in ("old", "new"):
                     (src / "VERSION").write_text(version)
-                    root = install.prepare(src, home / "versions")
+                    root = home / "versions" / version
+                    root.mkdir(parents=True)
+                    (root / "VERSION").write_text(version)
                     with patch.object(setup, "ROOT", root):
                         setup.shortcut()
                     launcher = home / "Desktop/NONG ZUUS.app/Contents/MacOS/Zuus"
@@ -106,5 +108,87 @@ class InstallTest(unittest.TestCase):
             with install.exclusive(path), self.assertRaises(BlockingIOError), install.exclusive(path):
                 self.fail()
             (Path(tmp) / "Desktop/NONG ZUUS.app").mkdir(parents=True)
-            with patch.object(Path, "home", return_value=Path(tmp)), self.assertRaises(RuntimeError):
+            with patch.object(Path, "home", return_value=Path(tmp).resolve()), self.assertRaises(RuntimeError):
                 setup.shortcut()
+
+class DistributionTest(unittest.TestCase):
+    def setUp(self):
+        import distribution
+        self.d = distribution
+        self.root=Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.home=self.root/"บ้าน จำลอง"
+        self.support=self.home/"Library/Application Support/NONG ZUUS"
+        self.support.mkdir(parents=True)
+        self.enterContext(patch.object(Path,"home",return_value=self.home))
+        self.enterContext(patch.object(install,"SUPPORT",self.support))
+        self.setup=self.enterContext(patch.object(install,"setup"))
+        self.src=self.root/"ต้นฉบับ ZIP"
+        distribution.copy_payload(install.ROOT,self.src)
+
+    def test_removable_source_and_upgrade_rollback(self):
+        first,_=install.deploy(self.src)
+        icon=self.d.icon_files()[1]
+        previous=icon.read_bytes()
+        # Runtime builders also create empty include directories.
+        def prepare_runtime(root):
+            (root/".venv/mac/include").mkdir(parents=True)
+            (root/".venv/panel.lock").touch()
+            return None
+        self.setup.side_effect=RuntimeError("failed")
+        with self.assertRaises(RuntimeError):
+            install.deploy(self.src)
+        self.assertEqual(icon.read_bytes(),previous)
+        self.setup.side_effect=prepare_runtime
+        with patch.object(setup,"shortcut",side_effect=RuntimeError("switch failed")), self.assertRaises(RuntimeError):
+            install.deploy(self.src)
+        self.assertEqual(icon.read_bytes(),previous)
+        second,_=install.deploy(self.src)
+        self.src.rename(self.root/"removed")
+        self.assertTrue((second/"Uninstall Bot.command").is_file())
+        self.assertTrue((first/"macos/panel.py").is_file())
+        self.assertIn(str(second),icon.read_text())
+        self.assertEqual(len(list(icon.parents[3].glob("*.app"))),1)
+        self.assertEqual(self.d.uninstall(self.support),0)
+        self.assertFalse(icon.exists() or first.exists() or second.exists())
+        self.assertFalse(list((self.support/"versions").iterdir()))
+        installed,_=install.deploy(install.ROOT)
+        self.assertIn(str(installed),icon.read_text())
+
+    def test_modified_unknown_link_and_profile_survive(self):
+        root,_=install.deploy(self.src)
+        custom=root/"macos/custom"
+        custom.touch()
+        modified=root/"macos/panel.py"
+        modified.write_text("custom")
+        outside=self.home/"profile"
+        outside.write_text("user")
+        linked=root/"macos/setup.py"
+        linked.unlink()
+        linked.symlink_to(outside)
+        icon=self.d.icon_files()[1]
+        icon.write_text("other")
+        self.assertGreater(self.d.uninstall(self.support),0)
+        self.assertTrue(custom.exists() and linked.is_symlink())
+        self.assertEqual([f.read_text() for f in (modified,outside,icon)],["custom","user","other"])
+
+    def test_reject_bad_payload_and_icon_links(self):
+        bad=self.src/"macos/panel.py"
+        bad.unlink()
+        with self.assertRaises(ValueError):
+            install.deploy(self.src)
+        bad.symlink_to(install.ROOT/"macos/panel.py")
+        with self.assertRaises(ValueError):
+            install.deploy(self.src)
+        self.setup.assert_not_called()
+        (self.home/"Desktop").symlink_to(self.src,target_is_directory=True)
+        with self.assertRaises(ValueError):
+            install.deploy(install.ROOT)
+
+    def test_busy_and_uninstall_confirmation(self):
+        import uninstall
+        with patch("install.ensure_idle"),install.exclusive(self.support/"demo.lock"),self.assertRaises(BlockingIOError):
+            with install.maintenance():
+                self.fail()
+        with patch("builtins.input",return_value=""),patch("uninstall.uninstall") as remove:
+            uninstall.main()
+            remove.assert_not_called()

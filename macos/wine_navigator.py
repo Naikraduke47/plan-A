@@ -68,7 +68,7 @@ class Tree:
 def navigator(hwnd, pid):
     trees = []
     def collect(child, _):
-        if (gui.GetClassName(child) == "SysTreeView32" and gui.IsWindowVisible(child)
+        if ("systreeview32" in gui.GetClassName(child).lower().split(".") and gui.IsWindowVisible(child)
                 and process.GetWindowThreadProcessId(child)[1] == pid):
             trees.append(child)
         return True
@@ -85,7 +85,10 @@ def navigator(hwnd, pid):
             deadline = time.monotonic() + 3
             for child in trees:
                 tree = Tree(child, owner, pid, buf, deadline)
-                rows = list(navigator_ids(tree.nodes()))
+                try:
+                    rows = list(navigator_ids(tree.nodes()))
+                except (ValueError, OSError):
+                    continue
                 if rows:
                     return rows
             return []

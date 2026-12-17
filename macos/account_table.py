@@ -68,9 +68,10 @@ class AccountTable(QWidget):
     def scan(self):
         s = self.panel.state
         if (self.busy or self.panel.phase != "idle" or s.get("health") != "offline"
-                or not s.get("bound") or self.panel.tabs.currentIndex() != 0):
+                or self.panel.tabs.currentWidget() != self.panel.account_page):
             return
         self.reset()
+        self.search.clear()
         self.busy = True
         self.heading.setText("กำลังค้นหาบัญชี…")
         self.controls()
@@ -110,7 +111,7 @@ class AccountTable(QWidget):
 
     def controls(self):
         s = self.panel.state
-        self.setVisible(bool(s.get("bound")))
+        self.setVisible(True)
         idle = self.panel.phase == "idle" and s.get("health") == "offline" and not self.busy
         self.refresh.setEnabled(idle)
         self.include.setEnabled(idle)
@@ -123,7 +124,9 @@ class AccountTable(QWidget):
         self.switch.setEnabled(bool(ready and row and row["token"]))
         if not self.data:
             return
-        if not self.data["opened"]:
+        if self.data.get("issue"):
+            message = self.data["issue"]
+        elif not self.data["opened"]:
             message = "เปิด MT5 ตัวที่ผูกไว้ แล้วกดรีเฟรช"
         elif not self.data["complete"]:
             message = "อ่านรายการไม่ครบ เปิด Navigator หรือสลับใน MT5 แล้วกดรีเฟรช"
@@ -135,4 +138,4 @@ class AccountTable(QWidget):
             message = "ประวัติอาจมีบัญชีที่ลบแล้ว หากไม่มีรหัสที่บันทึกไว้ให้ล็อกอินใน MT5 เอง"
         else:
             message = "เลือกบัญชีแล้วกดสลับ • หากไม่มีรหัสที่บันทึกไว้ให้ล็อกอินใน MT5 เอง"
-        self.hint.setText(message)
+        self.hint.setText(self.data.get("checked", "") + "  " + message)
