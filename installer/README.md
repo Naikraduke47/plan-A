@@ -1,6 +1,6 @@
 # Windows test installer
 
-Both Windows distribution formats use `windows-files.txt`. Run `py -3.14 -B installer/build.py --test` for the EXE, the standalone Windows ZIP and SHA256SUMS.txt. Extract the ZIP before running Setup Bot.cmd. The staged copy and Desktop shortcut must survive removal of the extracted source folder.
+Both Windows distribution formats use `windows-files.txt`. Run `py -3.14 -B installer/build.py --test` for the EXE, the standalone Windows ZIP and SHA256SUMS.txt. Extract the ZIP before running ติดตั้ง Windows.cmd. The staged copy and Desktop shortcut must survive removal of the extracted source folder.
 
 Run `py -3.14 -B installer/test_windows.py -v` from the same Python environment for the separate Windows smoke tests. They use a hidden Tk window and temporary installation targets, substitute the confirmation dialogs, dependency downloads and trading services, and redirect the uninstall key to a unique test key. Run these tests in a local Windows session.
 

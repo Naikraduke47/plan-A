@@ -7,9 +7,15 @@ import re
 import stat
 
 
+LAUNCHERS = ("ติดตั้ง Mac.command", "ถอนการติดตั้ง Mac.command")
+# Older installed versions have recorded hashes under the original names.
+# Accept those names only when removing files from an existing receipt.
+LEGACY_LAUNCHERS = ("Setup Bot.command", "Uninstall Bot.command")
+
+
 def payload(source):
     names = (source / "macos/payload.txt").read_text(encoding="utf-8").splitlines()
-    required = {"Setup Bot.command", "Uninstall Bot.command", "macos/payload.txt",
+    required = {*LAUNCHERS, "macos/payload.txt",
                 "macos/requirements.txt", "macos/README.md", "mt5-screen-trader/VERSION",
                 "mt5-screen-trader/ngrok-record-only.yml", "mt5-screen-trader/demo-target.example.json",
                 "mt5-screen-trader/TradingView-test.json"}
@@ -26,6 +32,10 @@ def payload(source):
         src = source / name
         if src.resolve() != source.resolve() / name or not src.is_file():
             raise ValueError("missing or linked source: " + name)
+        if name in LAUNCHERS:
+            script = src.read_bytes()
+            if not script.startswith(b"#!/bin/zsh\n") or b"\r" in script:
+                raise ValueError("invalid Mac launcher: " + name)
     return names
 
 
@@ -136,7 +146,7 @@ def uninstall(support):
         root = manifest.with_suffix("")
         check(root)
         files = json.loads(manifest.read_text())
-        if any(name not in ("Setup Bot.command","Uninstall Bot.command","macos","mt5-screen-trader",".venv") and
+        if any(name not in (*LAUNCHERS, *LEGACY_LAUNCHERS, "macos","mt5-screen-trader",".venv") and
                not name.startswith(("macos/", "mt5-screen-trader/", ".venv/")) for name in files):
             raise ValueError("unexpected manifest")
         kept += remove_files(root, files)

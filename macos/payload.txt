@@ -1,5 +1,5 @@
-Setup Bot.command
-Uninstall Bot.command
+ติดตั้ง Mac.command
+ถอนการติดตั้ง Mac.command
 macos/README.md
 macos/account_table.py
 macos/bridge.py

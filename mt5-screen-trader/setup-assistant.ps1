@@ -9,7 +9,7 @@ if ($status.DesktopBotState -ne 'stopped' -or $status.ReceiverMode -ne 'offline'
     $status.Startup -notin @('disabled','not-configured') -or $status.CheckStartup -notin @('disabled','not-configured')) {
     throw 'พบระบบเดิม กรุณาตรวจสถานะและหยุดระบบเดิมก่อนติดตั้ง'
 }
-Write-Host '2/3 เตรียม Python และ ngrok พร้อมทดสอบระบบ หากไม่ผ่านให้แก้แล้วเปิด Setup Bot อีกครั้ง'
+Write-Host '2/3 เตรียม Python และ ngrok พร้อมทดสอบระบบ หากไม่ผ่านให้แก้แล้วเปิด ติดตั้ง Windows อีกครั้ง'
 & $installer -Step Prepare
 & $python -B -c "import tkinter"
 if ($LASTEXITCODE) { throw 'กรุณาติดตั้งส่วน Tcl/Tk ของ Python 3.14 แล้วลองใหม่' }

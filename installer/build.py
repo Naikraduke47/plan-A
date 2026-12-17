@@ -11,6 +11,9 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "mt5-screen-trader"
 FILES = Path(__file__).with_name('windows-files.txt').read_text(encoding='ascii').split()
+SETUP = "ติดตั้ง Windows.cmd"
+UNINSTALL = "ถอนการติดตั้ง Windows.cmd"
+ZIP_FILES = (SETUP, UNINSTALL, "installer/setup-zip.ps1", "installer/windows-files.txt")
 
 
 def build(test=False, output=None):
@@ -45,14 +48,13 @@ def build(test=False, output=None):
                        cwd=tmp,check=True)
     subprocess.run([destination,"--verify"],check=True)
     package = directory / "NONG-ZUUS-Windows.zip"
-    launchers = ("Setup Bot.cmd", "Uninstall Bot.cmd", "installer/setup-zip.ps1", "installer/windows-files.txt")
     with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as kit:
-        for name in launchers:
+        for name in ZIP_FILES:
             kit.write(ROOT / name, name)
         for name in FILES:
             kit.write(SOURCE / name, "mt5-screen-trader/" + name)
     with zipfile.ZipFile(package) as kit:
-        if kit.testzip() or len(kit.namelist()) != len(FILES) + len(launchers):
+        if kit.testzip() or len(kit.namelist()) != len(FILES) + len(ZIP_FILES):
             raise ValueError("bad setup ZIP")
     digests = [hashlib.sha256(file.read_bytes()).hexdigest() + "  " + file.name
                for file in (destination, package)]

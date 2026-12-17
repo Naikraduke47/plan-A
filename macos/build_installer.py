@@ -1,5 +1,7 @@
-"""Build an allowlisted universal setup DMG. Developer ID signing is opt-in."""
+"""Build a Mac ZIP and universal setup DMG from the same allowlist. Developer ID signing is opt-in."""
 from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
+import distribution
 from tempfile import TemporaryDirectory
 import argparse
 import hashlib
@@ -19,7 +21,6 @@ def run(*args):
 def payload(destination):
     # Only tracked application sources. Never package the checkout or its local data.
     tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode().split("\0")
-    import distribution
     files = distribution.payload(ROOT)
     if set(files) - set(tracked):
         raise ValueError("stage all application files before building")
@@ -28,6 +29,19 @@ def payload(destination):
     if expected - set(files):
         raise ValueError("update macos/payload.txt for " + str(expected - set(files)))
     distribution.copy_payload(ROOT, destination)
+
+
+def build_zip(source, archive):
+    names = distribution.payload(source)
+    with ZipFile(archive, "w", compression=ZIP_DEFLATED) as kit:
+        for name in names:
+            kit.write(source / name, name)
+    with ZipFile(archive) as kit:
+        if kit.testzip() or kit.namelist() != names:
+            raise ValueError("invalid Mac setup ZIP")
+        for name in distribution.LAUNCHERS:
+            if not (kit.getinfo(name).external_attr >> 16) & 0o100:
+                raise ValueError("launcher must be executable: " + name)
 
 
 def build(directory, identity=None, profile=None):
@@ -40,7 +54,11 @@ def build(directory, identity=None, profile=None):
         contents = app / "Contents"
         binary = contents / "MacOS/Setup"
         binary.parent.mkdir(parents=True)
-        payload(contents / "Resources/source")
+        source = contents / "Resources/source"
+        payload(source)
+        archive = directory / "NONG-ZUUS-Setup-Mac.zip"
+        build_zip(source, archive)
+        print("ZIP SHA-256", hashlib.sha256(archive.read_bytes()).hexdigest())
         info = dict(CFBundleName="NONG ZUUS Setup", CFBundleIdentifier="com.naikraduke.nong-zuus.setup",
                     CFBundlePackageType="APPL", CFBundleExecutable="Setup", LSMinimumSystemVersion="13.0",
                     CFBundleShortVersionString=VERSION, CFBundleVersion=VERSION)
