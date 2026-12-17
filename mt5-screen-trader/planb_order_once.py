@@ -98,7 +98,11 @@ def run_round(args, *, verify_exit=None):
         stop = STATE / "mt5-worker.stop"
         stop_stamp = stop.stat().st_mtime_ns if stop.exists() else None
 
+        guided = getattr(args, "guided", None)
+
         def interrupted():
+            if getattr(guided, "cancelled", False) is True:
+                return True
             return (stop.stat().st_mtime_ns if stop.exists() else None) != stop_stamp
 
         try:
@@ -135,12 +139,17 @@ def run_round(args, *, verify_exit=None):
 
             print(f"{args.mode}: waiting up to {args.seconds}s for this one Price Alert "
                   f"(maximum adverse entry: {args.max_adverse_points} points).", flush=True)
-            print(alert_text(key, args.side, args.sl, args.tp, args.lots), flush=True)
+            message = alert_text(key, args.side, args.sl, args.tp, args.lots)
+            if guided and hasattr(guided, "publish"):
+                guided.publish(message)
+            print(message, flush=True)
             while not interrupted() and time.monotonic() < deadline:
                 if args.mode == "demo":
                     clock.check(refresh=True)
                 signal = claim(journal, key, args.mode, opened, args.side, args.sl, args.tp, args.lots)
                 if signal is not None:
+                    if guided and hasattr(guided, "claim"):
+                        guided.claim()
                     process(journal, signal, args.mode, broker, OrderForm, stopped,
                             max_adverse_points=args.max_adverse_points)
                     with closing(journal.connect()) as db:

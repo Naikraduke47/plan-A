@@ -31,6 +31,8 @@ def stamp(t):
 
 class Progress:
     """Display history only. Never restore a TEST ID, consent or trading session."""
+    keys = STEPS
+
     def __init__(self, state, identity):
         self.identity = identity
         self.path = state.parent / "setup-history" / VERSION / (identity + ".json")
@@ -39,7 +41,7 @@ class Progress:
             try:
                 data = json.loads(self.path.read_text(encoding="ascii"))
                 if isinstance(data, dict):
-                    self.times = {k: v for k, v in data.items() if k in STEPS and
+                    self.times = {k: v for k, v in data.items() if k in self.keys and
                                   type(v) is int and 0 < v <= time.time()}
             except (ValueError, OSError):
                 pass
@@ -54,7 +56,7 @@ class Progress:
         if not re.fullmatch("[0-9a-f]{64}", self.identity):
             return False
         data = {k: v for k, v in self.times.items() if k not in clear}
-        data.update({k: int(time.time()) for k in passed if k in STEPS})
+        data.update({k: int(time.time()) for k in passed if k in self.keys})
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with NamedTemporaryFile("w", dir=self.path.parent, delete=False) as f:

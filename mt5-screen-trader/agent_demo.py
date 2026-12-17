@@ -57,11 +57,18 @@ def verify_exit(broker, signal, evidence, interrupted, *, guided=None):
                    and dec(active[0].volume) == dec(signal.lots) and active[0].comment == signal.tag
                    and active[0].type == (mt5.POSITION_TYPE_BUY if signal.side == "BUY" else mt5.POSITION_TYPE_SELL),
                    "position changed, do not close a different ticket")
+            if guided and os.environ.get("NONG_ZUUS_MAC") == "1":
+                entries = [d for d in (mt5.history_deals_get(position=position) or ())
+                           if d.entry == mt5.DEAL_ENTRY_IN]
+                ensure(any(d.ticket == deal for d in entries)
+                       and all(d.order == order and d.comment == signal.tag and d.position_id == position
+                               for d in entries)
+                       and sum(dec(d.volume) for d in entries) == dec(signal.lots), "entry deal mismatch")
             if not announced:
                 if guided is None:
                     print("AGENT: confirm Castle demo in MT5 and close only", signal.side, signal.lots,
                           "ticket", active[0].ticket, "via Close by Market. Waiting for History.", flush=True)
-                if os.environ.get("NONG_ZUUS_MAC") == "1":
+                if guided is None and os.environ.get("NONG_ZUUS_MAC") == "1":
                     from demo_trade import close_demo
                     close_demo(broker, signal, active[0], interrupted)
                     close_grace = time.monotonic() + 4
@@ -85,6 +92,10 @@ def verify_exit(broker, signal, evidence, interrupted, *, guided=None):
                     if os.environ.get("NONG_ZUUS_MAC") == "1" and announced:
                         from demo_trade import dismiss_done
                         dismiss_done(broker, active_ticket, exits[-1].order)
+                    if guided and os.environ.get("NONG_ZUUS_MAC") == "1":
+                        ensure(all(d.position_id == position for d in entries + exits)
+                               and mt5.positions_get() == mt5.orders_get() == (), "review demo Trade tab")
+                        guided.closed = time.monotonic()
                     print("CLOSED", position, "exit deal", exits[-1].ticket, "price", exits[-1].price, flush=True)
                     return
         time.sleep(.4)
@@ -92,8 +103,12 @@ def verify_exit(broker, signal, evidence, interrupted, *, guided=None):
 
 
 def run(test_id, *, full=False, expected_identity=None, guided=None):
-    ensure(guided is None or (expected_identity and not full and os.environ.get("NONG_ZUUS_MAC") != "1"),
-           "guided close is for one Windows demo only")
+    if guided is not None:
+        ensure(expected_identity and not full, "guided close requires a single pinned demo")
+        if os.environ.get("NONG_ZUUS_MAC") == "1":
+            from timed_demo import TimedDemo
+            ensure(isinstance(guided, TimedDemo) and guided.identity == expected_identity
+                   and guided.probe == test_id, "unexpected Mac demo session")
     target = use_desktop_target()
     if expected_identity is not None:
         ensure(not full and target.identity == expected_identity, "setup demo account changed")
