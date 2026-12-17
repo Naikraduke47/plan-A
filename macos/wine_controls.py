@@ -3,6 +3,7 @@ import ctypes
 from ctypes import wintypes
 import time
 
+import win32api
 import win32con as wc
 import win32gui as gui
 
@@ -55,6 +56,8 @@ class Control:
         send(self.handle, wc.BM_CLICK)
 
     def descendants(self, **criteria):
+        if criteria.get("title") == "New Order" and win32api.GetAsyncKeyState(wc.VK_MENU) & 0x8000:
+            raise ValueError("ปล่อยปุ่ม Option ใน MT5 แล้วลองใหม่")
         # Wine has no UIA menu provider. Use OrderForm's directed F9 fallback.
         return []
 

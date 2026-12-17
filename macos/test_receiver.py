@@ -17,6 +17,7 @@ class LocalIngress(unittest.TestCase):
             import bridge
             import receiver
             self.assertTrue(bridge.STATE.is_relative_to(Path(tmp)))
+            self.enterContext(patch("bridge.bot_status.clock_status", return_value=(1, "test")))
             service = bridge.Bridge()
             self.assertFalse(service.status()["active"])
             self.assertIsNone(service.serving)
@@ -51,6 +52,8 @@ class LocalIngress(unittest.TestCase):
             with self.assertRaises(ValueError):
                 service.handle(dict(action="approve", challenge=""))
             service.close()
+            self.assertFalse(service.serving.is_alive())
+            self.assertFalse(service.channels)
 
 
 if __name__ == "__main__":

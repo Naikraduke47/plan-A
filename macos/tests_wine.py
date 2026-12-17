@@ -30,7 +30,7 @@ def main():
             # The embedded interpreter has no Tk for the Windows setup dialogs.
             if path.stem not in {"test_first_run_button", "test_setup_panel"}:
                 tests.addTests(portable(unittest.defaultTestLoader.loadTestsFromName(path.stem)))
-        tests.addTests(unittest.defaultTestLoader.loadTestsFromName("test_bridge"))
+        tests.addTests(unittest.defaultTestLoader.loadTestsFromNames(["test_bridge", "test_mac_accounts"]))
         result = unittest.TextTestRunner().run(tests)
         return int(not result.wasSuccessful())
 
