@@ -180,6 +180,104 @@ class PanelTest(TestCase):
             panel.click()
             run.assert_not_called()
 
+    def test_market_result_uses_actual_worker_decision_both_directions(self):
+        from mt5_worker import process
+        from entry_price import DEFAULT_MAX_ADVERSE_POINTS
+        self.assertEqual(DEFAULT_MAX_ADVERSE_POINTS, 150)
+        self.assertIn("150 จุด", panel_state.MARKET_RULE)
+        for side in ("BUY", "SELL"):
+            for points in (150, 151):
+                with self.subTest(side=side, points=points):
+                    path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "db"
+                    j = Journal(path)
+                    j.desktop_update(self.s.session,time.time()-2,"running",{"account_key":self.account},"demo")
+                    buy = side == "BUY"
+                    signal = Signal("market@sample","GOLD",side,time.time(),"0.02",
+                                    "2990" if buy else "3010","3010" if buy else "2990","3000")
+                    self.assertEqual(j.accept(signal,"desktop"), "queued")
+                    signal = j.next("demo")
+                    broker, form = Mock(), Mock()
+                    quote = Obj(ask=3000 + points/100, bid=3000 - points/100)
+                    broker.validate.return_value = (quote,0.01)
+                    broker.confirm.return_value = "order=12 deal=13 position=14 lots=0.02 price=3000"
+                    dispatch = Mock()
+                    def click(signal, before_dispatch):
+                        before_dispatch()
+                        dispatch()
+                    form.click.side_effect = click
+                    process(j,signal,"demo",broker,lambda:form,lambda:False,
+                            max_adverse_points=DEFAULT_MAX_ADVERSE_POINTS,desktop_target=Obj(identity=self.account))
+                    event, = activity.read_events(path,self.account,entry_only=True)
+                    s = replace(self.s,mode="running",entry=event,events=(event,))
+                    line = panel_state.latest_entry(s)
+                    self.assertIn(f"{points}/150 จุด",line)
+                    self.assertIn(side,line)
+                    self.assertIn("Ask" if buy else "Bid",event.prices)
+                    self.assertIn("Entry 3000",event.prices)
+                    if points == 150:
+                        dispatch.assert_called_once()
+                        self.assertIn("เข้าไม้แล้ว",line)
+                    else:
+                        dispatch.assert_not_called()
+                        self.assertIn("ไม่เข้าไม้",line)
+                        self.assertIn("เกิน 1 จุด",line)
+                    self.assertIn(side,panel_state.latest_entry(replace(s,mode="stopped")))
+                    self.assertNotIn(side,panel_state.latest_entry(replace(s,session="other")))
+
+    def test_later_alerts_do_not_hide_skipped_market_reason(self):
+        import bot_status
+        state = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        j = Journal(state/"alerts.sqlite3")
+        planb.initialize(j)
+        j.desktop_update(self.s.session,time.time()-1,"running",{"account_key":self.account},"demo")
+        signal = Signal("sample","GOLD","BUY",time.time(),"0.02","2990","3010","3000")
+        j.accept(signal,"desktop")
+        j.mark(signal.signal_id,"queued","skipped","insufficient or unknown margin PRIVATE")
+        for _ in range(26):
+            planb.record(j,{"stage":"CANCEL","side":"BUY"})
+        with patch.object(bot_status,"needs_setup",return_value=False), \
+                patch.object(bot_status,"read_target"), patch.object(bot_status,"mt5_status", return_value=self.s.terminal), \
+                patch.object(bot_status,"build_opener") as http:
+            http.return_value.open.side_effect = OSError
+            s = bot_status.inspect_state(state)
+        self.assertEqual(len(s.events),25)
+        self.assertEqual(s.events[0].stage,"CANCEL")
+        self.assertIn("เงินประกัน",panel_state.latest_entry(s))
+        self.assertNotIn("PRIVATE",panel_state.latest_entry(s))
+        self.assertFalse(activity.read_events(j.path, "x"*64,entry_only=True))
+
+    def test_no_false_fill_for_pending_unknown_or_old_proof(self):
+        pending = activity.Event(1,self.s.session,time.time(),"BUY STOP","",stage="PREP",status="placed")
+        self.assertNotIn("เข้าไม้แล้ว",panel_state.entry_result(pending))
+        self.assertIn("รอราคา",panel_state.entry_result(pending,"waiting"))
+        self.assertIn("ปิดแล้ว",panel_state.entry_result(pending,"closed"))
+        self.assertIn("หมดอายุ",panel_state.entry_result(pending,"expired"))
+        uncertain = replace(pending,status="uncertain")
+        self.assertIn("ห้ามส่งซ้ำ",panel_state.entry_result(uncertain))
+        self.assertNotIn("ไม่เข้าไม้",panel_state.entry_result(uncertain))
+        s = replace(self.s,mode="running",entry=pending,details=dict(
+            book_time=time.time(),positions=1,orders=0,latest=[1,"open"]))
+        self.assertIn("ยังเปิดอยู่",panel_state.latest_entry(s))
+        self.assertNotIn("ยังเปิดอยู่",panel_state.latest_entry(replace(s,mode="stopped")))
+        s.details["latest"] = [3,"open"]
+        self.assertNotIn("ยังเปิดอยู่",panel_state.latest_entry(s))
+
+    def test_capture_reason_and_system_failure_are_separate(self):
+        j = Journal(Path(self.enterContext(tempfile.TemporaryDirectory()))/"db")
+        j.desktop_update(self.s.session,time.time(),"running",{"account_key":self.account},"demo")
+        signal = Signal("sample","GOLD","SELL",time.time()-1,"0.01","3010","2990","3000")
+        self.assertEqual(j.accept(signal,"desktop"),"recorded")
+        e, = activity.read_events(j.path,self.account)
+        self.assertIn("ก่อนเริ่ม",panel_state.entry_result(e))
+        s = replace(self.s,mode="running",health="demo")
+        self.assertIn("Webhook",panel_state.system_issue(s,self.clock,"url-changed"))
+        self.assertIn("ngrok",panel_state.system_issue(s,self.clock,"unavailable"))
+        self.assertIn("เวลา",panel_state.system_issue(replace(s,mode="clock-paused"),None,None))
+        self.assertEqual(panel_state.system_issue(s,self.clock,"ready"),"")
+        s = replace(s,mode="review",details={"reason":"MT5 disconnected PRIVATE"})
+        self.assertIn("ขาดการเชื่อมต่อ",panel_state.system_issue(s,self.clock,None))
+        self.assertNotIn("PRIVATE",panel_state.system_issue(s,self.clock,None))
+
     def test_signals_orders_and_account_history_are_separate(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "db"
         journal = Journal(path)

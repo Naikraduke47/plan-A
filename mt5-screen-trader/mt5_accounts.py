@@ -40,6 +40,8 @@ class AccountList:
     identity: str
     rows: tuple[Account, ...]
     navigator_read: bool = True
+    issue: str = ""
+    bound: bool = True
 
 
 def configured_target(state):
@@ -73,8 +75,9 @@ def history_logins(terminal, root):
 def navigator_ids(roots):
     # The Navigator can have a product root above Accounts. Ignore all other servers.
     for root in roots:
-        for node in ([root] if root.text().strip() == "Accounts" else root.children()):
-            if node.text().strip() != "Accounts":
+        names = ("Accounts", "บัญชี")
+        for node in ([root] if root.text().strip() in names else root.children()):
+            if node.text().strip() not in names:
                 continue
             for server in node.children():
                 if server.text().strip() != SERVER:
@@ -87,20 +90,23 @@ def navigator_ids(roots):
 
 def navigator_logins(hwnd):
     import win32gui
-    from pywinauto import Desktop
+    from pywinauto.controls.common_controls import TreeViewWrapper
 
     trees = []
     def collect(child, _):
-        if win32gui.GetClassName(child) == "SysTreeView32":
+        if "systreeview32" in win32gui.GetClassName(child).lower().split("."):
             trees.append(child)
         return True
 
     win32gui.EnumChildWindows(hwnd, collect, None)
-    desktop = Desktop(backend="win32")
     found = False
     for handle in trees:
-        tree = desktop.window(handle=handle).wrapper_object()
-        for login in navigator_ids(tree.roots()):
+        try:
+            entries = tuple(navigator_ids(TreeViewWrapper(handle).roots()))
+        except Exception:
+            # Charts and plug-ins can own unrelated trees. Keep checking the others.
+            continue
+        for login in entries:
             found = True
             yield login
     if not found:
@@ -109,31 +115,65 @@ def navigator_logins(hwnd):
 
 def discover(state):
     import win32gui
-    target = configured_target(state)
-    hwnd = terminal_windows().get(target.terminal)
+    windows = terminal_windows()
+    try:
+        target = configured_target(state)
+    except (ValueError, OSError):
+        from first_run import needs_setup
+        try:
+            unbound = needs_setup(state.parent)
+        except (ValueError, OSError):
+            unbound = False
+        if not unbound:
+            raise AccountError("ไม่พบ MT5 ตามตำแหน่งที่ผูกไว้ ตรวจการติดตั้งเดิมก่อน") from None
+        if len(windows) != 1:
+            raise AccountError("เปิด MT5 เพียงตัวที่ต้องการ แล้วล็อกอินเดโมและกดรีเฟรช")
+        target = None
+    path = target.terminal if target else next(iter(windows))
+    hwnd = windows.get(path)
     rows = {}
     identity = ""
     navigator_read = False
+    issue = ("เปิด MT5 คนละตัว • กดเปิด MT5 ในหน้านี้" if windows else
+             "ยังไม่เปิด MT5 • กดเปิด MT5 แล้วล็อกอินและรีเฟรช")
     if hwnd:
         title = win32gui.GetWindowText(hwnd)
-        match = re.match(r"^([0-9]+) - " + re.escape(SERVER) + r": (Demo|Real) Account - ", title)
-        if match:
-            active = DemoTarget(int(match[1]), target.terminal, SERVER, match[2].lower())
+        pattern = r"^([1-9][0-9]{0,17}) - ([^:]+): (Demo|Real) Account - "
+        match = re.match(pattern, title)
+        issue = "ล็อกอินใน MT5 และเลือกภาษาอังกฤษ แล้วกดรีเฟรช"
+        if match and match[2] != SERVER:
+            issue = "เซิร์ฟเวอร์ไม่ตรง • เลือก CastleMarket-Server ใน MT5"
+        elif match:
+            active = DemoTarget(int(match[1]), path, SERVER, match[3].lower())
             identity = active.identity
             rows[active.login] = Account(active.login, active.account_type, "ใช้งานอยู่")
+            issue = ""
         try:
-            for login in navigator_logins(hwnd):
-                kind = target.account_type if login == target.login else ""
+            ids = tuple(navigator_logins(hwnd))
+            for login in ids:
+                kind = target.account_type if target and login == target.login else ""
                 rows.setdefault(login, Account(login, kind, "Navigator"))
-            navigator_read = True
+            navigator_read = bool(ids) and (not identity or active.login in ids)
         except Exception:
             # Navigator can be hidden, unavailable or closed while enumerating.
             pass
-    rows.setdefault(target.login, Account(target.login, target.account_type, "ตั้งค่าไว้"))
-    root = Path(os.environ["APPDATA"]) / "MetaQuotes" / "Terminal"
-    for login in history_logins(target.terminal, root):
-        rows.setdefault(login, Account(login, "", "ประวัติ MT5"))
-    return AccountList(target.terminal, hwnd, identity, tuple(rows.values()), navigator_read)
+        if identity and not navigator_read:
+            issue = "พบบัญชีปัจจุบัน • หากรายชื่อไม่ครบ กด Ctrl+N ใน MT5 เปิด Accounts แล้วรีเฟรช"
+    if target:
+        rows.setdefault(target.login, Account(target.login, target.account_type, "ตั้งค่าไว้"))
+    if os.environ.get("APPDATA"):
+        root = Path(os.environ["APPDATA"]) / "MetaQuotes" / "Terminal"
+        try:
+            for login in history_logins(path, root):
+                rows.setdefault(login, Account(login, "", "ประวัติ MT5"))
+        except OSError:
+            pass  # History is optional. Keep the results from this open terminal.
+    if hwnd:
+        again = re.match(pattern, win32gui.GetWindowText(hwnd))
+        if (terminal_windows().get(path) != hwnd or
+                (match.groups() if match else ()) != (again.groups() if again else ())):
+            raise AccountError("หน้าต่างหรือบัญชี MT5 เปลี่ยนระหว่างอ่าน กดรีเฟรชอีกครั้ง")
+    return AccountList(path, hwnd, identity, tuple(rows.values()), navigator_read, issue, bool(target))
 
 
 def check_management(state, identity):
@@ -155,7 +195,7 @@ def check_management(state, identity):
 
 
 def can_switch(snapshot, listing, item):
-    return bool(listing and listing.hwnd and listing.identity and item and item.suffix and item in listing.rows
+    return bool(listing and listing.bound and listing.hwnd and listing.identity and item and item.suffix and item in listing.rows
                 and item.source != "ใช้งานอยู่" and snapshot.terminal.identity == listing.identity
                 and snapshot.mode == "stopped" and snapshot.stop_set and snapshot.health == "offline"
                 and not snapshot.details.get("management_review"))

@@ -43,11 +43,15 @@ def history(broker, start):
     return tuple(frozenset(row.ticket for row in rows) for rows in (orders, deals))
 
 
-def run(kind):
+FORMS = ("BUY", "SELL", "BUY STOP", "SELL STOP")
+
+
+def run(kind, expected_identity=None):
     from check_demo import check
     with worker_lock(STATE):
         ensure((STATE / "mt5-worker.stop").is_file(), "Press Stop Bot before preview")
         target = use_desktop_target(for_session=True)
+        ensure(expected_identity is None or target.identity == expected_identity, "account changed")
         ensure((target.account_type, target.server, target.symbol) == ("demo", SERVER, SYMBOL),
                "Castle Market GOLD demo required")
         clock = TradingClock()
@@ -56,10 +60,10 @@ def run(kind):
         start = int(time.time())
         before = history(broker, start)
         for mode in ("market", "pending"):
-            if kind not in (mode, "all"):
-                continue
             for side in ("BUY", "SELL"):
                 label = side + (" STOP" if mode == "pending" else "")
+                if kind not in (mode, "all", label.lower().replace(" ", "-")):
+                    continue
                 print("checking", label, flush=True)
                 ensure((STATE / "mt5-worker.stop").is_file(), "stop state changed")
                 clock.check(refresh=True)
@@ -77,9 +81,12 @@ def run(kind):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--kind", choices=("all", "market", "pending"), default="all")
+    parser.add_argument("--kind", choices=("all", "market", "pending",
+                        *(f.lower().replace(" ", "-") for f in FORMS)), default="all")
+    parser.add_argument("--expected-identity")
     try:
-        run(parser.parse_args().kind)
+        args = parser.parse_args()
+        run(args.kind, args.expected_identity)
     finally:
         mt5.shutdown()
 

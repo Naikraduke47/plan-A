@@ -105,6 +105,7 @@ class Snapshot:
     configured: bool = False
     stop_set: bool = False
     stop_token: str = ""
+    entry: object = None
 
 
 def mt5_status(target, session_key=None):
@@ -182,10 +183,13 @@ def inspect_state(state):
         profile = (2, "ให้ผู้ติดตั้งตรวจบัญชีและตำแหน่ง MT5")
         terminal = TerminalStatus(profile[1])
     rows["บัญชีที่ตั้งไว้"] = profile
-    events, last = (), None
+    events, last, entry = (), None, None
     if not terminal.issue and terminal.identity:
         try:
             events = tuple(read_events(db, terminal.identity))
+            entry = next((e for e in events if e.stage in ("SIGNAL", "PREP")), None)
+            if entry is None and len(events) == 25:
+                entry = next(iter(read_events(db, terminal.identity, entry_only=True)), None)
             last = next(iter(read_events(db, terminal.identity, orders_only=True)), None)
         except (sqlite3.Error, ValueError, TypeError, AttributeError):
             events = None
@@ -197,7 +201,7 @@ def inspect_state(state):
         if review:
             details["management_review"] = review
     configured = (state / "webhook-url.txt").is_file() and (state / "route.key").is_file()
-    return Snapshot(mode, terminal, rows, health, sid, details, events, last, configured, stop_set, stop_token)
+    return Snapshot(mode, terminal, rows, health, sid, details, events, last, configured, stop_set, stop_token, entry)
 
 
 def clock_status():

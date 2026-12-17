@@ -69,6 +69,15 @@ class Rehearsal(unittest.TestCase):
         self.assertEqual(self.form.cancel.call_count, 2)
         self.assertEqual(self.form.verify_stop.call_count, 4)
 
+    def test_single_form_and_changed_account(self):
+        with self.assertRaisesRegex(ValueError, "account changed"):
+            preview.run("sell-stop", "changed")
+        self.terminal.assert_not_called()
+        preview.run("sell-stop", self.target.return_value.identity)
+        self.market.assert_not_called()
+        self.assertEqual(self.form.setup_stop.call_args.args[0].side, "SELL")
+        self.form.cancel.assert_called_once()
+
     def test_reject_real_before_connect(self):
         self.target.return_value = DemoTarget(12, Path("terminal64.exe"), account_type="real")
         with self.assertRaises(ValueError):

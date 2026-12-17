@@ -83,6 +83,8 @@ def run_round(args, *, verify_exit=None):
     from mt5_screen import DemoTerminal, OrderForm, mt5
 
     target = use_desktop_target()
+    if getattr(args, "expected_identity", None) is not None and args.expected_identity != target.identity:
+        raise ValueError("setup demo account changed")
     if args.mode not in ("preview", "demo") or (target.account_type, target.server, target.symbol) != ("demo", SERVER, SYMBOL):
         raise ValueError("requires the pinned Castle Market demo on GOLD")
     local = build_opener(ProxyHandler({}))
@@ -107,6 +109,8 @@ def run_round(args, *, verify_exit=None):
             if verify_exit and (stop_stamp is None or mt5.positions_get() != () or mt5.orders_get() != ()):
                 raise ValueError("Stop Bot and check demo exposure before the next test")
             recover_rounds(journal, broker)
+            if getattr(args, "guided", None):
+                args.guided.ready(broker)
             if args.gap is not None:
                 tick = broker.quote(8, require_new=True)
                 info = mt5.symbol_info(broker.symbol)
@@ -123,6 +127,10 @@ def run_round(args, *, verify_exit=None):
             def stopped():
                 if args.mode == "demo":
                     clock.check()
+                if getattr(args, "guided", None):
+                    broker.account()
+                    if mt5.positions_get() != () or mt5.orders_get() != ():
+                        return True
                 return interrupted() or time.monotonic() >= deadline
 
             print(f"{args.mode}: waiting up to {args.seconds}s for this one Price Alert "

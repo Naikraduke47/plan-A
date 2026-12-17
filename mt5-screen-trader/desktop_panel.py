@@ -14,6 +14,7 @@ import win32gui
 
 from bot_status import Snapshot, TerminalStatus, clock_status, inspect_state, summary
 from panel_state import VERSION, check_version, connection, control, counts, help_text, last_order, latest_signal, run_control
+from panel_state import MARKET_RULE, entry_result, latest_entry, system_issue
 from receiver import STATE, check_tunnel
 
 BRAND = "NONG ZUUS."
@@ -83,7 +84,7 @@ class Panel:
             root.iconbitmap(str(ICON))
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.build()
-        self.show_setup = "--setup" in sys.argv[1:]
+        self.show_setup = "--setup" in sys.argv[1:] or (STATE.parent / "setup-incomplete").is_file()
         self.check_update()
         self.tick()
 
@@ -103,6 +104,14 @@ class Panel:
         self.settings = tk.Button(top, text="ตั้งค่า / เปลี่ยนบัญชี", command=self.setup,
                                   relief="flat", bg=PALE, fg=BLUE, font=(font, 12))
         self.settings.pack(side="right")
+        self.setup_window = None
+        tools = tk.Frame(root, bg="white", padx=pad, pady=4)
+        tools.pack(fill="x")
+        for text, tab in (("ตรวจระบบ", "check"), ("ซ้อมกรอกฟอร์ม", "forms"),
+                          ("คู่มือตั้งค่า", "guide"), ("อัปเดต", "update")):
+            tk.Button(tools, text=text, command=lambda page=tab: self.setup(page), relief="flat",
+                      font=(font, 11, "bold"), bg=PALE, fg=BLUE, cursor="hand2").pack(
+                side="left", padx=2, fill="x", expand=True)
         bar = tk.Frame(root, bg=PALE, padx=pad, pady=5)
         bar.pack(side="bottom", fill="x")
         self.stamp = tk.Label(bar, text="กำลังตรวจ…", bg=PALE, fg=MUTED, font=(font, 11))
@@ -120,10 +129,11 @@ class Panel:
         self.title.pack(fill="x")
         self.account = label(self.size + 1, True, pady=4)
         self.account.pack(fill="x", pady=(6, 8))
+        label(11, text=MARKET_RULE).pack(fill="x", pady=(0, 4))
         self.body = tk.Frame(panel, bg="white")
         self.body.pack(fill="x")
         self.rows = {}
-        for key in ("MT5", "รับสัญญาณ", "จำนวนไม้ GOLD", "สัญญาณล่าสุด", "ไม้ล่าสุด"):
+        for key in ("MT5", "รับสัญญาณ", "จำนวนไม้ GOLD", "ผลเข้าไม้ล่าสุด", "สัญญาณอื่น"):
             row = tk.Frame(self.body, bg="white", pady=2)
             tk.Label(row, text=key, bg="white", fg=MUTED, font=(font, self.size-2)).pack(side="left", anchor="n")
             val = tk.Label(row, bg="white", fg=NAVY, font=(font, self.size-1, "bold"),
@@ -136,7 +146,7 @@ class Panel:
         self.button = tk.Button(panel, text="กำลังตรวจสอบ…", font=(font, self.size+3, "bold"),
                                 relief="flat", bd=0, pady=9, bg=PALE, state="disabled",
                                 disabledforeground=MUTED, activeforeground="white", command=self.click)
-        self.button.pack(fill="x", pady=(5, 0))
+        self.button.pack(side="bottom", before=self.body, fill="x", pady=(5, 0))
         self.button.bind("<Double-Button-1>", lambda e: "break")
         self.button.bind("<ButtonPress-1>", self.on_press)
         self.button.bind("<KeyPress-space>", self.on_press)
@@ -149,7 +159,11 @@ class Panel:
         for key, (row, label) in self.rows.items():
             value = data.get(key)
             if value:
-                label.configure(text=value)
+                color = NAVY
+                if key == "ผลเข้าไม้ล่าสุด":
+                    color = (RED if "ไม่เข้าไม้" in value or "ยืนยันไม่ได้" in value else
+                             GREEN if "เข้าไม้แล้ว" in value else BLUE)
+                label.configure(text=value, fg=color)
                 if not row.winfo_manager():
                     others = list(self.rows)
                     after = [self.rows[k][0] for k in others[others.index(key)+1:] if self.rows[k][0].winfo_manager()]
@@ -191,11 +205,16 @@ class Panel:
                 level = 0 if self.tunnel is None and link == "กำลังตรวจสอบ" else 2
                 if level == 2:
                     hint = "ตรวจอินเทอร์เน็ตและระบบรับสัญญาณ"
-            data["สัญญาณล่าสุด"] = latest_signal(s)
-            data["ไม้ล่าสุด"] = last_order(s)
+            if s.events and s.events[0].stage not in ("SIGNAL", "PREP"):
+                data["สัญญาณอื่น"] = latest_signal(s)
             data["จำนวนไม้ GOLD"] = counts(s) or "ตรวจจำนวนใน MT5"
         elif s.mode in ("stopped", "review") and s.details.get("account_key") and not starting:
             data["จำนวนไม้ GOLD"] = counts(s) or "ตรวจจำนวนใน MT5"
+        if s.mode in ("running", "stopped", "clock-paused", "review") and not starting:
+            data["ผลเข้าไม้ล่าสุด"] = latest_entry(s)
+        problem = system_issue(s, self.clock, self.tunnel)
+        if problem and not (starting or stopping or self.notice or s.details.get("management_review")):
+            hint, level = problem, 2
         self.show_rows(data)
         self.title.configure(text="●  " + title, fg=(MUTED, GREEN, RED)[level])
         self.account.configure(text=terminal.account, fg=AMBER if terminal.real else BLUE,
@@ -246,6 +265,26 @@ class Panel:
                 self.render()
                 return
             action = "Start"
+        if action == "Start":
+            from self_service import Progress
+            snapshot = self.s
+            progress = Progress(STATE, snapshot.terminal.identity)
+            warnings = []
+            if not progress.recent("system"):
+                warnings.append("ยังไม่มีผลตรวจระบบล่าสุดของบัญชีนี้ใน 24 ชม.")
+            if not snapshot.terminal.real and not progress.rehearsed():
+                warnings.append("ยังซ้อมเดโมไม่ครบ 4 ฟอร์มใน 24 ชม.")
+            if warnings:
+                if not messagebox.askokcancel("ตรวจความพร้อมก่อนเริ่ม",
+                        snapshot.terminal.account + "\n" + "\n".join(warnings) +
+                        "\nกดยกเลิกเพื่อตรวจระบบ หรือกดตกลงเพื่อเริ่มตามบัญชีที่แสดง",
+                        default="cancel", parent=self.root):
+                    return
+                if (self.action not in ("Start", "Review") or self.s.terminal != snapshot.terminal
+                        or (self.s.mode, self.s.session, self.s.stop_token, self.s.health) !=
+                        (snapshot.mode, snapshot.session, snapshot.stop_token, snapshot.health)):
+                    self.next_state = 0
+                    return
         if action == "Start" and time.monotonic() - self.last_read > 5:
             self.next_state = 0
             self.notice = "กรุณารอตรวจบัญชี แล้วกดเริ่มอีกครั้ง"
@@ -292,7 +331,7 @@ class Panel:
                 self.last_read = now
                 if self.show_setup:
                     self.show_setup = False
-                    self.root.after_idle(self.setup)
+                    self.root.after_idle(self.setup, "guide")
                 if not old or (old.session, old.mode, old.health) != (self.s.session, self.s.mode, self.s.health):
                     self.tunnel = None
                     self.next_tunnel = 0
@@ -365,16 +404,26 @@ class Panel:
         s = self.s
         box.insert("end", "ข้อมูล ณ " + time.strftime("%d/%m/%Y %H:%M:%S") + "\n", "head")
         box.insert("end", "ระบบรับสัญญาณ  " + connection(s, self.tunnel) + "\n")
+        problem = system_issue(s, self.clock, self.tunnel)
+        if problem:
+            box.insert("end", "จุดที่ต้องตรวจ  " + problem + "\n")
+        box.insert("end", MARKET_RULE + "\n")
         box.insert("end", "จำนวนไม้รวมทุกไม้ GOLD ในบัญชีนี้\n")
         box.insert("end", (counts(s) or "ตรวจจำนวนล่าสุดใน MT5") + "\n")
-        if s.order:
+        if latest_entry(s):
+            box.insert("end", "\nผลเข้าไม้ล่าสุด\n", "head")
+            box.insert("end", latest_entry(s) + "\n")
+            if s.entry and s.entry.prices and (s.entry.session == s.session or s.mode in ("stopped", "review")):
+                box.insert("end", s.entry.prices + "\n")
+        if s.order and (not s.entry or s.order.key != s.entry.key):
             box.insert("end", "\nไม้ล่าสุดที่บอทส่งสำเร็จ\n", "head")
             box.insert("end", last_order(s) + "\n")
         box.insert("end", "\nประวัติสัญญาณของบัญชีนี้\n", "head")
         if not s.events:
             box.insert("end", "ยังไม่มีประวัติให้แสดง\n" if s.events == () else "ตรวจประวัติใน MT5\n")
         for event in s.events or ():
-            box.insert("end", event.line() + "\n" + event.result + "\n\n")
+            result = entry_result(event) if event.stage in ("SIGNAL", "PREP") else event.result
+            box.insert("end", "\n".join(filter(None, (event.line(), result, event.points, event.prices))) + "\n\n")
         box.insert("end", "\nตรวจสถานะไม้ปัจจุบันใน MT5 เสมอ\n"
                    "การหยุดบอทไม่ปิดไม้และไม่ยกเลิกไม้รอราคา\n"
                    "ตรวจการเปิดแจ้งเตือนใน TradingView แยกต่างหาก")
@@ -388,15 +437,18 @@ class Panel:
                 self.version.configure(text="กำลังตรวจรุ่น…", state="disabled")
             self.tasks["version"] = (0, self.pool.submit(check_version))
 
-    def setup(self):
+    def setup(self, page="account"):
         from setup_panel import SetupPanel
+        if self.setup_window and self.setup_window.window.winfo_exists():
+            self.setup_window.window.lift()
+            return
         if (not self.s or self.awaiting or {"Start", "Stop"}.intersection(self.tasks)
                 or self.s.mode != "stopped" or self.s.health not in ("offline","record-only")):
             self.notice = "กรุณาหยุดบอทก่อนเปิดตั้งค่า"
             self.render()
             return
         self.notice = ""
-        SetupPanel(self)
+        self.setup_window = SetupPanel(self, page)
 
     def restore(self):
         self.tray.remove()
@@ -406,6 +458,9 @@ class Panel:
         self.next_state = 0
 
     def close(self):
+        if self.setup_window and self.setup_window.window.winfo_exists():
+            self.setup_window.window.lift()
+            return
         safe = (self.s and self.s.mode == "stopped" and self.s.health == "offline"
                 and not self.stopping and not self.awaiting and "Start" not in self.tasks
                 and time.monotonic() - self.last_read < 6)
