@@ -1,0 +1,194 @@
+"""Wine-side account discovery and one-shot, owner-confirmed switching."""
+from collections import Counter
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import re
+import secrets
+import time
+
+import MetaTrader5 as mt5
+import win32gui
+import win32process
+from bot_status import inspect_state, mt5_status
+from demo_target import DemoTarget, SERVER
+from first_run_ui import terminal_windows
+from mt5_accounts import Account, AccountError, AccountList, can_switch, configured_target
+from mt5_worker import worker_lock
+from wine_navigator import navigator
+
+STALE = "รายการหรือบัญชีเปลี่ยนไป กรุณารีเฟรชแล้วเลือกใหม่"
+UNKNOWN = "ยังยืนยันบัญชีปลายทางไม่ได้ ตรวจ MT5 แล้วกดรีเฟรช • หากไม่มีรหัสที่บันทึกไว้ ให้เข้าสู่ระบบใน MT5 เอง"
+ACTIVE = "ใช้งานอยู่"
+LIFETIME = 120
+
+
+def local(path):
+    # Wine maps Z: to the host filesystem. Never follow a junction or symlink
+    # out of the prefix to search for accounts.
+    return (path.is_absolute() and path.drive.lower() == "c:" and ".." not in path.parts
+            and all(not p.is_symlink() and not p.is_junction() for p in (path, *path.parents)))
+
+
+def history(terminal):
+    root = Path(os.environ["APPDATA"]) / "MetaQuotes/Terminal"
+    folders = [terminal.parent]
+    if local(root) and root.is_dir():
+        for folder in root.glob("?" * 32):
+            if not re.fullmatch("[0-9a-fA-F]{32}", folder.name):
+                continue
+            origin = folder / "origin.txt"
+            if not local(origin) or not origin.is_file() or origin.stat().st_size > 4096:
+                continue
+            try:
+                name = origin.read_text(encoding="utf-16-le").strip("\ufeff\0\r\n ")
+                if Path(name) == terminal.parent:
+                    folders.append(folder)
+            except (OSError, UnicodeError):
+                continue
+    found = {}
+    for folder in folders:
+        trades = folder / "bases" / SERVER / "trades"
+        if local(trades) and trades.is_dir():
+            for item in trades.iterdir():
+                if re.fullmatch("[1-9][0-9]{0,17}", item.name) and local(item) and item.is_dir():
+                    found[int(item.name)] = item.stat().st_mtime_ns
+    return sorted(found, key=found.get, reverse=True)
+
+
+def window(path):
+    hwnd = terminal_windows().get(path)
+    return (hwnd, win32process.GetWindowThreadProcessId(hwnd)[1]) if hwnd else (None, None)
+
+
+@dataclass(frozen=True)
+class Listing(AccountList):
+    pid: int | None = None
+    history_read: bool = True
+
+
+def discover(state):
+    target = configured_target(state)
+    if not local(target.terminal):
+        raise AccountError("ตรวจตำแหน่ง MT5 ภายใน Wine ของ MetaTrader 5")
+    hwnd, pid = window(target.terminal)
+    rows, identity, nav, complete = {}, "", [], True
+    if hwnd:
+        match = re.match(r"^([1-9][0-9]{0,17}) - " + re.escape(SERVER) +
+                         r": (Demo|Real) Account - ", win32gui.GetWindowText(hwnd))
+        if match:
+            active = DemoTarget(int(match[1]), target.terminal, SERVER, match[2].lower())
+            identity = active.identity
+            rows[active.login] = Account(active.login, active.account_type, ACTIVE)
+        try:
+            nav = navigator(hwnd, pid)
+        except Exception:
+            nav = []
+        for login in nav:
+            kind = target.account_type if login == target.login else ""
+            rows.setdefault(login, Account(login, kind, "Navigator"))
+    rows.setdefault(target.login, Account(target.login, target.account_type, "ตั้งค่าไว้"))
+    try:
+        for login in history(target.terminal):
+            rows.setdefault(login, Account(login, "", "ประวัติ MT5"))
+    except OSError:
+        complete = False
+    if window(target.terminal) != (hwnd, pid):
+        raise AccountError(STALE)
+    return Listing(target.terminal, hwnd, identity, tuple(rows.values()), bool(nav), pid, complete)
+
+
+def api_identity(path):
+    info, account = mt5.terminal_info(), mt5.account_info()
+    kinds = {mt5.ACCOUNT_TRADE_MODE_DEMO: "demo", mt5.ACCOUNT_TRADE_MODE_REAL: "real"}
+    if (not info or not info.connected or Path(info.path) != path.parent or not account
+            or account.server != SERVER or account.trade_mode not in kinds):
+        return None, None
+    return DemoTarget(account.login, path, SERVER, kinds[account.trade_mode]), account
+
+
+class Picker:
+    def __init__(self, state):
+        self.state = state
+        self.clear()
+
+    def clear(self):
+        self.listing = None
+        self.tokens = {}
+        self.until = 0
+
+    def invalidate(self, identity):
+        current = self.listing
+        if current and ((current.identity and current.identity != identity) or time.monotonic() >= self.until
+                        or window(current.terminal) != (current.hwnd, current.pid)):
+            self.clear()
+            return True
+        return False
+
+    def scan(self):
+        self.clear()
+        listing = discover(self.state)
+        counts = Counter(row.suffix for row in listing.rows)
+        rows = []
+        for row in listing.rows:
+            collision = counts[row.suffix] > 1
+            token = ""
+            if (listing.identity and listing.navigator_read and listing.history_read
+                    and row.source != ACTIVE and row.suffix and not collision):
+                token = secrets.token_urlsafe(24)
+                self.tokens[token] = row
+            label = row.label if row.kind else "ยังไม่ทราบประเภท  ••••" + row.suffix
+            rows.append(dict(label=label, suffix=row.suffix, source=row.source,
+                             token=token, collision=collision))
+        self.listing = listing
+        self.until = time.monotonic() + LIFETIME
+        return dict(identity=listing.identity, opened=bool(listing.hwnd), rows=rows,
+                    complete=listing.navigator_read and listing.history_read)
+
+    def switch(self, token, confirmed):
+        listing, item, until = self.listing, self.tokens.get(token), self.until
+        self.clear()  # Consume before any API call, including unsuccessful attempts.
+        if not listing or not item or confirmed is not True:
+            raise AccountError(STALE)
+
+        def guard():
+            now = inspect_state(self.state)
+            if (not can_switch(now, listing, item) or now.terminal.issue
+                    or configured_target(self.state).terminal != listing.terminal
+                    or window(listing.terminal) != (listing.hwnd, listing.pid)
+                    or time.monotonic() >= until):
+                raise AccountError(STALE)
+
+        with worker_lock(self.state):
+            guard()
+            try:
+                if not mt5.initialize(path=str(listing.terminal), timeout=8000):
+                    raise AccountError("ติดต่อ MT5 ไม่ได้ กรุณารีเฟรช")
+                if discover(self.state) != listing:
+                    raise AccountError(STALE)
+                before, _ = api_identity(listing.terminal)
+                if not before or before.identity != listing.identity or before.login == item.login:
+                    raise AccountError(STALE)
+                guard()
+                if not mt5.login(item.login, server=SERVER, timeout=12000):
+                    raise AccountError(UNKNOWN)
+                for _ in range(20):
+                    if window(listing.terminal) != (listing.hwnd, listing.pid):
+                        break
+                    target, actual = api_identity(listing.terminal)
+                    if (target and target.login == item.login
+                            and (not item.kind or item.kind == target.account_type)):
+                        screen = mt5_status(target)
+                        if (screen.identity == target.identity
+                                and window(listing.terminal) == (listing.hwnd, listing.pid)):
+                            issue = screen.issue
+                            if actual.margin_mode != mt5.ACCOUNT_MARGIN_MODE_RETAIL_HEDGING:
+                                issue = "ต้องใช้บัญชี Hedging"
+                            elif not actual.trade_allowed:
+                                issue = "บัญชีไม่มีสิทธิ์เทรด"
+                            return "สลับเป็น" + screen.account + " แล้ว • " + (
+                                "ยังไม่พร้อมเริ่ม • " + issue if issue else "กดตรวจสอบบัญชี MT5 ก่อนเริ่ม")
+                    time.sleep(.15)
+                raise AccountError(UNKNOWN)
+            finally:
+                mt5.shutdown()

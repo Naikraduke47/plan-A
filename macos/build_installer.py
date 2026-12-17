@@ -22,15 +22,17 @@ def payload(destination):
     tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode().split("\0")
     files = ["Setup Bot.command", "macos/README.md", "macos/requirements.txt",
              "mt5-screen-trader/VERSION", "mt5-screen-trader/ngrok-record-only.yml",
-             "mt5-screen-trader/TradingView-test.json"]
+             "mt5-screen-trader/demo-target.example.json", "mt5-screen-trader/TradingView-test.json"]
     for name in tracked:
         path = Path(name)
         if (path.parent.as_posix() in {"macos", "mt5-screen-trader"} and path.suffix == ".py"
                 and path.name != "check.py" and not path.name.startswith(("test", "package_", "build_"))):
             files.append(name)
-    for required in ("install", "panel", "updates", "runtime", "bridge", "setup"):
+    for required in ("install", "panel", "updates", "runtime", "bridge", "setup", "wine_profile", "wine_navigator", "mac_accounts", "account_table"):
         if f"macos/{required}.py" not in files:
             raise ValueError("stage all installer sources before building")
+    if "mt5-screen-trader/mt5_accounts.py" not in files:
+        raise ValueError("missing shared account rules")
     for name in files:
         src = ROOT / name
         if src.is_symlink() or not src.is_file():

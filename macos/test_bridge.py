@@ -16,6 +16,9 @@ class SessionTests(unittest.TestCase):
         bridge.STOP.touch()
         self.b = object.__new__(Bridge)
         self.b.worker = None
+        self.b.closed = bridge.threading.Event()
+        self.b.check_required = False
+        self.check = self.enterContext(patch("bridge.check_account", return_value=True))
         self.b.clock = (1, "verified")
         self.b.serving = Mock()
         self.b.address = "https://test.invalid"
@@ -38,7 +41,7 @@ class SessionTests(unittest.TestCase):
     def test_wrong_account_and_unverified_clock_block_start(self):
         self.b.link(self.b.address, True)
         terminal = SimpleNamespace(identity="demo", issue="")
-        status = SimpleNamespace(health="record-only", configured=True, terminal=terminal)
+        status = SimpleNamespace(details={}, health="record-only", configured=True, terminal=terminal)
         with patch("bridge.bot_status.inspect_state", return_value=status):
             with self.assertRaises(ValueError):
                 self.b.start("other")
@@ -56,7 +59,7 @@ class SessionTests(unittest.TestCase):
     def test_explicit_api_check_and_flag(self):
         self.b.link(self.b.address, True)
         terminal = SimpleNamespace(identity="demo", issue="")
-        status = SimpleNamespace(health="record-only", configured=True, terminal=terminal)
+        status = SimpleNamespace(details={}, health="record-only", configured=True, terminal=terminal)
         with patch("bridge.bot_status.inspect_state", return_value=status), patch("bridge.check_account") as check:
             check.return_value = False
             for flag in ("1", 1, None, True):
@@ -82,6 +85,35 @@ class SessionTests(unittest.TestCase):
                 b.handle(dict(action="approve", challenge="old"))
             stop.exists.return_value = True
             self.assertFalse(b.confirm(None, stop, reply))
+
+    def test_switch_requires_fresh_account_check_before_start(self):
+        self.b.link(self.b.address, True)
+        self.b.check_required = True
+        status = SimpleNamespace(health="record-only", configured=True, details={},
+                                 terminal=SimpleNamespace(identity="new", issue=""))
+        with patch("bridge.bot_status.inspect_state", return_value=status), self.assertRaises(ValueError):
+            self.b.start("new")
+        self.launch.assert_not_called()
+        self.b.serving = None
+        self.check.return_value = False
+        self.assertFalse(self.b.handle(dict(action="account", identity="new")))
+        self.assertFalse(self.b.check_required)
+        self.check.assert_called_once_with("new")
+
+    def test_reject_rebinding_existing_demo(self):
+        with patch("first_run_ui.terminal_windows",return_value={"terminal":1}), \
+                patch("bridge.first_run.needs_setup",return_value=False), \
+                patch("bridge.first_run.save_confirmed_demo") as save, self.assertRaises(ValueError):
+            self.b.serving = None
+            self.b.handle(dict(action="bind"))
+        save.assert_not_called()
+
+    def test_live_confirmation_times_out(self):
+        stop = Mock()
+        stop.exists.return_value = False
+        with patch("bridge.time.monotonic", side_effect=[0, 91]):
+            self.assertFalse(self.b.confirm(None, stop, Mock()))
+        self.assertFalse(self.b.approval or self.b.challenge)
 
     def test_loss_of_parent_stops_worker(self):
         self.b.worker = Mock()
@@ -155,3 +187,43 @@ class DoneReceiptTests(unittest.TestCase):
                     gui.EnumChildWindows.side_effect = lambda h,cb,d:[cb(3,d),cb(4,d)]
                     form.close_receipt(123)
                     self.assertEqual(gui.SendMessageTimeout.call_count, int((number,label,done)==(123,"OK","Done")))
+
+
+class PreviewSafety(unittest.TestCase):
+    def test_option_held_does_not_open_order(self):
+        import wine_controls as controls
+        with patch("wine_controls.win32api.GetAsyncKeyState", return_value=-32768), \
+                patch("wine_controls.send") as click:
+            with self.assertRaisesRegex(ValueError, "Option"):
+                controls.Control(1).descendants(title="New Order", control_type="MenuItem")
+            click.assert_not_called()
+
+    def test_wrong_control_id_cannot_be_clicked(self):
+        import wine_controls as controls
+        with patch.object(controls.gui, "GetDlgCtrlID", return_value=10408), \
+                patch.object(controls, "read_text", return_value="Market Execution"), \
+                patch.object(controls, "send") as send:
+            with self.assertRaises(ValueError):
+                controls.Control(1).invoke()
+            send.assert_not_called()
+
+    def test_stale_tick_closed_symbol_and_near_expiry(self):
+        import mt5_screen as screen
+        import planb_demo_check as pending
+        broker = object.__new__(screen.DemoTerminal)
+        broker.symbol = "GOLD"
+        broker.last_change, broker.last_tick = 0, 42
+        tick = SimpleNamespace(bid=3000, ask=3001, time_msc=42)
+        with patch.object(screen.mt5, "symbol_info_tick", return_value=tick), \
+                patch.object(screen.mt5, "order_send", side_effect=AssertionError("trade")) as submit, \
+                patch.object(screen.mt5, "symbol_info") as info, patch.object(broker,"account"):
+            with self.assertRaisesRegex(ValueError, "no recent"):
+                broker.quote(0)
+            info.return_value = SimpleNamespace(trade_mode=screen.mt5.SYMBOL_TRADE_MODE_DISABLED,
+                                               point=.01, trade_tick_size=.01, trade_stops_level=1)
+            with self.assertRaisesRegex(ValueError, "not tradable"):
+                broker.validate(Mock(symbol="GOLD", side="BUY"))
+            with patch.object(broker, "quote", return_value=tick), patch("time.time", return_value=179):
+                with self.assertRaisesRegex(ValueError, "M3"):
+                    pending.sample_pending(broker, "BUY")
+            submit.assert_not_called()

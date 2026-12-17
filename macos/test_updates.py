@@ -27,6 +27,9 @@ class ReleaseTest(unittest.TestCase):
         self.assertIsNone(updates.select_release(release("arm64"), "x86_64")[1])
         self.assertIsNone(updates.select_release(release("x86_64"), "arm64")[1])
 
+    def test_older_release_is_never_offered(self):
+        self.assertIsNone(updates.select_release(release(version="1.9.9"), "arm64")[1])
+
     def test_no_new_release_or_exe(self):
         self.assertIsNone(updates.select_release(release(version=updates.VERSION), "arm64")[1])
         data = release()
@@ -66,6 +69,18 @@ class ReleaseTest(unittest.TestCase):
 
 
 class InstallTest(unittest.TestCase):
+    def test_wine_start_order_preserves_configured_profile(self):
+        from wine_profile import select_local
+        with tempfile.TemporaryDirectory() as temp:
+            old = Path(temp) / "user/AppData/Local"
+            current = Path(temp) / "mac/AppData/Local"
+            (old / "MT5ScreenTrader").mkdir(parents=True)
+            (old / "MT5ScreenTrader/demo-target.json").touch()
+            self.assertEqual(select_local(current, "mac"), old)
+            (current / "MT5ScreenTrader").mkdir(parents=True)
+            (current / "MT5ScreenTrader/trade-target.json").touch()
+            self.assertEqual(select_local(current, "mac"), current)
+
     def test_fresh_and_upgrade_keep_profile(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)

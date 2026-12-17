@@ -17,9 +17,12 @@ def wine_env():
     env = os.environ.copy()
     for key in ("NONG_ZUUS_MANAGE", "NGROK_AUTHTOKEN", "NONG_ZUUS_EXPECTED_ACCOUNT", "LOCALAPPDATA"):
         env.pop(key, None)
-    env.update(WINEPREFIX=str(PREFIX), WINEDEBUG="-all", OPENBLAS_NUM_THREADS="1", NONG_ZUUS_MAC="1")
+    env.update(WINEPREFIX=str(PREFIX), WINEDEBUG="-all", OPENBLAS_NUM_THREADS="1", NONG_ZUUS_MAC="1",
+               NONG_ZUUS_MAC_USER=Path.home().name)
     return env
 
 
 def command(*args):
+    if args[:2] in (("-m", "bridge"), ("-m", "agent_demo")):
+        args = ("-m", "wine_profile", *args)
     return [str(WINE), str(PYTHON), "-X", "utf8", "-B", "-u", *args]
