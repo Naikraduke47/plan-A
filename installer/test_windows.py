@@ -193,7 +193,7 @@ $timer.Start()
         for name in build.FILES:
             (src/name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(build.SOURCE/name,src/name)
-        for name in ("Setup Bot.cmd","Uninstall Bot.cmd","installer/setup-zip.ps1","installer/windows-files.txt"):
+        for name in build.ZIP_FILES:
             shutil.copyfile(build.ROOT/name,kit/name)
 
         def change(path, old, new):
@@ -224,12 +224,12 @@ $timer.Start()
                 self.assertNotEqual(proc.returncode,0)
 
         def cmd(name):
-            return [os.environ["ComSpec"],"/d","/c",name+" Bot.cmd"]
+            return [os.environ["ComSpec"],"/d","/c",name]
 
         try:
             for method in ("cmd","settings"):
-                execute(cmd("Setup"))
-                execute(cmd("Setup"))
+                execute(cmd(build.SETUP))
+                execute(cmd(build.SETUP))
                 self.assertEqual(len(list(desktop.glob("*.lnk"))),1)
                 with winreg.OpenKey(winreg.HKEY_CURRENT_USER, reg) as k:
                     directory = Path(winreg.QueryValueEx(k,"InstallLocation")[0])
@@ -239,9 +239,9 @@ $timer.Start()
                 self.assertTrue((directory/"guided_setup.py").is_file())
                 extra = directory/"user notes.txt"
                 extra.write_text("keep")
-                execute(cmd("Uninstall"),"record-only")
+                execute(cmd(build.UNINSTALL),"record-only")
                 self.assertTrue((directory/"bot_status.py").is_file())
-                execute(cmd("Uninstall") if method == "cmd" else command)
+                execute(cmd(build.UNINSTALL) if method == "cmd" else command)
                 self.assertFalse(list(desktop.glob("*.lnk")))
                 self.assertEqual(extra.read_text(),"keep")
                 self.assertEqual((rt/"demo-target.json").read_text(),"preserve")

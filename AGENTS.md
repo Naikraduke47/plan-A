@@ -11,7 +11,7 @@
 
 ## เลือกคู่มือตามเครื่อง
 
-- **macOS** ใช้ [คู่มือ Mac 7 ขั้น](macos/README.md) และ `Setup Bot.command` ที่รากโปรเจกต์ ใช้ Wine ที่มากับ MetaTrader 5 และตัวช่วย Mac สำหรับซ้อมและตรวจรับ ห้ามรันสคริปต์ PowerShell ของ Windows บน Mac
+- **macOS** ใช้ [คู่มือ Mac 7 ขั้น](macos/README.md) และ `ติดตั้ง Mac.command` ที่รากโปรเจกต์ ใช้ Wine ที่มากับ MetaTrader 5 และตัวช่วย Mac สำหรับซ้อมและตรวจรับ ห้ามรันสคริปต์ PowerShell ของ Windows บน Mac
 - **Windows x64** ใช้ [คู่มือ Windows 7 ขั้น](mt5-screen-trader/AGENT-FLOW.md) พร้อม [รายละเอียดติดตั้งจากลิงก์](mt5-screen-trader/INSTALL-FROM-LINK.md) และ [กติกา Windows](mt5-screen-trader/AGENTS.md) ในโฟลเดอร์ `mt5-screen-trader`
 
 ## ติดตั้งให้จบด้วยเดโมหนึ่งไม้

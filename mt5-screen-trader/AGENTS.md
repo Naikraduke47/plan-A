@@ -1,6 +1,6 @@
 # งานติดตั้ง MT5 Screen Trader
 
-> **ติดตั้งบน Mac** ใช้ [คู่มือ macOS 7 ขั้น](../macos/README.md) และ `Setup Bot.command` ที่รากโปรเจกต์ ขั้นตอน PowerShell และไอคอน Windows ด้านล่างใช้เฉพาะ Windows
+> **ติดตั้งบน Mac** ใช้ [คู่มือ macOS 7 ขั้น](../macos/README.md) และ `ติดตั้ง Mac.command` ที่รากโปรเจกต์ ขั้นตอน PowerShell และไอคอน Windows ด้านล่างใช้เฉพาะ Windows
 
 เมื่อได้รับลิงก์พร้อมคำว่า “ติดตั้งให้หน่อย” ให้เริ่มที่ [AGENTS.md ของโครงการ](../AGENTS.md) ตรวจเครื่องและขอบเขตที่ได้รับแล้วทำตามคู่มือของระบบนั้น
 

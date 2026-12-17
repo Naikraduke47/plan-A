@@ -20,7 +20,7 @@ def run(*args):
 def payload(destination):
     # Only tracked application sources. Never package the checkout or its local data.
     tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode().split("\0")
-    files = ["Setup Bot.command", "macos/README.md", "macos/requirements.txt",
+    files = ["ติดตั้ง Mac.command", "macos/README.md", "macos/requirements.txt",
              "mt5-screen-trader/VERSION", "mt5-screen-trader/ngrok-record-only.yml",
              "mt5-screen-trader/TradingView-test.json"]
     for name in tracked:

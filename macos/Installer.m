@@ -12,7 +12,7 @@ int main(void) {
         [prompt addButtonWithTitle:@"ติดตั้ง"];
         [prompt addButtonWithTitle:@"ยกเลิก"];
         if ([prompt runModal] != NSAlertFirstButtonReturn) return 0;
-        NSString *script = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"source/Setup Bot.command"];
+        NSString *script = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"source/ติดตั้ง Mac.command"];
         NSTask *task = [NSTask new];
         task.executableURL = [NSURL fileURLWithPath:@"/bin/zsh"];
         task.arguments = @[script, @"--bundle"];
