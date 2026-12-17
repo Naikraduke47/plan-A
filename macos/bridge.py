@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 
+from mac_accounts import Picker, AccountError, UNKNOWN
 import bot_status
 import first_run
 import mt5_worker
@@ -36,6 +37,9 @@ def check_account(identity):
             broker = DemoTerminal()
             info = mt5.terminal_info()
             account = broker.account()
+            screen = bot_status.mt5_status(target, identity)
+            if screen.issue or screen.identity != identity:
+                raise ValueError(screen.issue or "ตรวจบัญชี MT5 อีกครั้ง")
             return bool(info and info.trade_allowed and not info.tradeapi_disabled and account.trade_expert)
         finally:
             mt5.shutdown()
@@ -53,7 +57,8 @@ def receipt(path, test_id, since):
 
 class Bridge:
     def __init__(self):
-        self.serving = self.worker = None
+        self.serving = self.worker = self.server = None
+        self.channels = {}
         self.challenge = self.approval = self.address = ""
         self.last_poll = time.time()
         self.clock = None
@@ -61,6 +66,9 @@ class Bridge:
         self.test_id = ""
         self.since = 0
         self.managing = False
+        self.picker = Picker(STATE)
+        self.check_required = False
+        self.closed = threading.Event()
         STATE.mkdir(parents=True, exist_ok=True)
         with mt5_worker.worker_lock(STATE):
             STOP.touch()
@@ -68,7 +76,7 @@ class Bridge:
 
     def monitor(self):
         refresh = 0
-        while True:
+        while not self.closed.is_set():
             now = time.time()
             if self.worker and self.worker.is_alive() and not -2 <= now - self.last_poll < 12:
                 STOP.touch()
@@ -96,8 +104,9 @@ class Bridge:
         s = bot_status.inspect_state(STATE)
         test = receipt(DB, self.test_id, self.since) if self.serving and not self.worker else ""
         active = bool(self.worker and self.worker.is_alive())
-        mode = s.mode if active or s.mode == "review" else "stopped"
-        return dict(mode=mode, active=active, account=s.terminal.account, issue=s.terminal.issue,
+        mode = s.mode
+        stale = self.picker.invalidate(s.terminal.identity)
+        return dict(mode=mode, stop_set=s.stop_set, stale_list=stale, active=active, account=s.terminal.account, issue=s.terminal.issue,
                     management_review=s.details.get("management_review"),
                     real=s.terminal.real, identity=s.terminal.identity, health=s.health,
                     bound=s.rows["บัญชีที่ตั้งไว้"][0] == 1, configured=s.configured, clock=self.clock,
@@ -112,7 +121,9 @@ class Bridge:
         if self.serving or self.worker:
             raise ValueError("receiver busy")
         with mt5_worker.worker_lock(STATE):
-            server = create_server(receiver.application(STATE), **receiver.server_options())
+            self.picker.clear()
+            server = create_server(receiver.application(STATE), map=self.channels, **receiver.server_options())
+            self.server = server
             Journal(DB).restart()
             self.serving = threading.Thread(target=server.run, daemon=True)
             self.serving.start()
@@ -139,7 +150,10 @@ class Bridge:
         if (not identity or s.terminal.identity != identity or s.terminal.issue or not s.configured
                 or s.health != "record-only" or not STOP.is_file() or not self.clock or self.clock[0] != 1):
             raise ValueError("ตรวจบัญชี เวลา และ Webhook ก่อนเริ่ม")
-        if manage and not check_account(identity):
+        if self.check_required or s.details.get("management_review"):
+            raise ValueError("กดตรวจสอบบัญชี MT5 และตรวจผลค้างก่อนเริ่ม")
+        allowed = check_account(identity)
+        if manage and not allowed:
             raise ValueError("MT5 API ไม่อนุญาตให้จัดการคำสั่ง กรุณาตรวจสิทธิ์หรือนำเครื่องหมายถูกออก")
         self.managing = manage
         sid = secrets.token_hex(16)
@@ -163,13 +177,44 @@ class Bridge:
         action = msg["action"]
         if action == "status":
             return self.status()
+        if action in ("list_accounts", "switch_account"):
+            if self.serving or self.worker or self.challenge:
+                self.picker.clear()
+                raise ValueError("หยุดบอทและปิดตัวรับก่อน")
+            try:
+                if action == "list_accounts":
+                    return self.picker.scan()
+                self.check_required = True
+                self.managing = False
+                self.approval = self.challenge = ""
+                return self.picker.switch(msg.get("token"), msg.get("confirmed"))
+            except AccountError:
+                raise
+            except Exception:
+                raise AccountError(UNKNOWN if action == "switch_account" else
+                                   "อ่านบัญชีไม่ได้ ตรวจ MT5 และการผูกเดโม แล้วกดรีเฟรช") from None
         if action == "account" and not self.serving and not self.worker:
-            return check_account(msg["identity"])
+            self.check_required = True
+            result = check_account(msg["identity"])
+            self.check_required = False
+            return result
         if action == "review_management" and not self.serving and not self.worker:
             from order_management import acknowledge_review
             return acknowledge_review(STATE, msg["identity"], msg["review"])
         if action == "bind" and not self.serving:
-            return first_run.bind_open_demo()
+            from first_run_ui import terminal_windows
+            with mt5_worker.worker_lock(STATE):
+                windows = terminal_windows()
+                if len(windows) != 1:
+                    raise ValueError("เปิด MT5 เพียงตัวเดียวและล็อกอินเดโมครั้งแรก")
+                if not first_run.needs_setup(STATE.parent):
+                    raise ValueError("ผูกเดโมแล้ว ให้กดตรวจสอบบัญชี MT5")
+                target = first_run.inspect_demo_account(next(iter(windows)))
+                screen = bot_status.mt5_status(target, target.identity)
+                if screen.issue or screen.real or screen.identity != target.identity:
+                    raise ValueError(screen.issue or "ตรวจบัญชีเดโมอีกครั้ง")
+                first_run.save_confirmed_demo(target)
+                return "bound"
         if action == "preview" and not self.serving:
             from preview_orders import run, mt5
             try:
@@ -200,9 +245,21 @@ class Bridge:
             raise ValueError("invalid command")
 
     def close(self):
+        self.closed.set()
         STOP.touch()
         if self.worker:
             self.worker.join()
+        if self.server:
+            # Shut down only this bridge's private Waitress loop and wait for
+            # requests to release SQLite before recycling the bridge.
+            server, self.server = self.server, None
+            if self.serving and self.serving.is_alive():
+                from waitress import wasyncore
+                server.trigger.pull_trigger(lambda: wasyncore.close_all(self.channels))
+                self.serving.join(5)
+            else:
+                server.close()
+            server.task_dispatcher.shutdown()
 
 
 def main():
@@ -215,7 +272,7 @@ def main():
             except Exception as exc:
                 error = str(exc) if isinstance(exc, (ValueError, RuntimeError)) else type(exc).__name__
                 reply = dict(error=error)
-            print(json.dumps(dict(action=msg["action"], **reply)), flush=True)
+            print(json.dumps(dict(action=msg["action"], request=msg.get("request"), **reply)), flush=True)
     finally:
         bridge.close()
 

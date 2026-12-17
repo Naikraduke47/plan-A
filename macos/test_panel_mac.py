@@ -113,5 +113,123 @@ class PanelTest(unittest.TestCase):
         p.proc.closeWriteChannel.assert_called_once()
 
 
+    def load_rows(self):
+        p = self.p
+        p.state.update(configured=True, stop_set=True)
+        p.render()
+        table = p.picker
+        table.refresh.click()
+        self.assertTrue(table.busy)
+        rows = [dict(label="เดโม ••••1234", source="ใช้งานอยู่", suffix="1234", token="", collision=False),
+                dict(label="ยังไม่ทราบประเภท ••••8888", source="Navigator", suffix="8888",
+                     token="choice", collision=False),
+                dict(label="บัญชีจริง ••••7777", source="ตั้งค่าไว้", suffix="7777", token="", collision=True),
+                dict(label="ไม่ทราบ ••••7777", source="ประวัติ MT5", suffix="7777", token="", collision=True)]
+        table.loaded(dict(request=table.serial, result=dict(identity="key", rows=rows, complete=True, opened=True)))
+        return table
+
+    def reply(self, action, result):
+        import json
+        self.p.proc = Mock()
+        self.p.proc.canReadLine.side_effect = [True, False]
+        self.p.proc.readLine.return_value = json.dumps(dict(action=action, result=result)).encode()
+        self.p.read()
+
+    def test_default_filter_search_collision_refresh_and_cancel(self):
+        p = self.p
+        t = self.load_rows()
+        self.assertEqual(t.grid.rowCount(), 2)
+        t.search.setText("77")
+        self.assertIn("ไม่พบเลขท้าย", t.hint.text())
+        t.include.click()
+        self.assertEqual(t.grid.rowCount(), 2)
+        t.grid.selectRow(0)
+        self.assertFalse(t.switch.isEnabled())
+        self.assertIn("เลขท้ายซ้ำ", t.hint.text())
+        t.search.setText("88")
+        t.grid.selectRow(0)
+        with patch("panel.question", return_value=False) as ask:
+            t.switch.click()
+        self.assertIn("CastleMarket-Server", ask.call_args.args[2])
+        self.assertEqual(p.send.call_count, 1)
+        serial = t.serial
+        t.refresh.click()
+        t.loaded(dict(request=serial, result={"rows":[]}))
+        self.assertTrue(t.busy)
+        self.assertFalse(t.switch.isEnabled())
+        self.assertIsNone(t.selected())
+
+    def test_delayed_switch_no_double_submit_recheck_and_history(self):
+        p = self.p
+        t = self.load_rows()
+        p.api_identity, p.api_ready = "key", True
+        p.render()
+        p.manage.setChecked(True)
+        p.results.setText("old history")
+        t.grid.selectRow(1)
+        with patch("panel.question", return_value=True):
+            t.switch.click()
+            t.switch.click()
+        p.send.assert_called_with("switch_account", token="choice", confirmed=True)
+        self.assertEqual(p.send.call_count, 2)
+        self.assertFalse(p.start.isEnabled() or p.manage.isChecked() or p.history.isEnabled())
+        self.assertFalse(p.results.text() or p.api_identity or p.challenge)
+        self.reply("switch_account", "ok")
+        self.reply("status", dict(identity="new", real=False, issue="", mode="stopped", account="new",
+                                  health="offline", stop_set=True, configured=True, bound=True,
+                                  counts="", events=[], last="", test="", clock=[1,"ok"]))
+        self.assertFalse(p.start.isEnabled())
+        p.bind.click()
+        self.reply("account", False)
+        self.assertTrue(p.start.isEnabled())
+        self.assertFalse(p.manage.isEnabled())
+
+    def test_source_changed_in_dialog_and_review_lock(self):
+        t = self.load_rows()
+        t.grid.selectRow(1)
+        p = self.p
+        def change(*args):
+            p.state["identity"] = "other"
+            return True
+        with patch("panel.question", side_effect=change):
+            t.switch.click()
+        self.assertEqual(p.send.call_count, 1)
+        p.state.update(identity="key", management_review={"id": 1})
+        p.render()
+        self.assertFalse(t.switch.isEnabled())
+        self.assertFalse(p.preview.isEnabled())
+
+    def test_manual_change_during_live_confirmation_stops(self):
+        p = self.p
+        p.phase, p.intent, p.challenge = "arming", "key", "pending"
+        self.reply("status", dict(p.state, identity="other", active=True))
+        self.assertEqual(p.phase, "stopping")
+        self.assertFalse(p.challenge)
+        p.send.assert_called_once_with("stop")
+
+    def test_refresh_and_switch_are_disabled_during_receive_or_preview(self):
+        p = self.p
+        t = self.load_rows()
+        t.grid.selectRow(1)
+        for phase in ("record", "preview", "binding", "arming", "trading", "reviewing"):
+            p.phase = phase
+            p.render()
+            self.assertFalse(t.switch.isEnabled() or t.refresh.isEnabled())
+        p.send.assert_called_once()
+
+    def test_small_screen_controls_remain_reachable(self):
+        p = self.p
+        t = self.load_rows()
+        p.resize(620, 650)
+        p.show()
+        self.app.processEvents()
+        self.assertLessEqual(p.height(), 650)
+        from PySide6.QtWidgets import QScrollArea
+        scroll = p.findChild(QScrollArea)
+        scroll.ensureWidgetVisible(t.switch)
+        self.assertTrue(t.switch.isVisible() and p.start.isVisible())
+        p.hide()
+
+
 if __name__ == "__main__":
     unittest.main()
