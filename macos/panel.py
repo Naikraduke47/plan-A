@@ -14,9 +14,10 @@ from PySide6.QtCore import Qt, QProcess, QProcessEnvironment, QTimer, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
-                               QMessageBox, QCheckBox, QTabWidget, QPushButton, QVBoxLayout, QWidget)
+                               QMessageBox, QCheckBox, QScrollArea, QTabWidget, QPushButton, QVBoxLayout, QWidget)
 from runtime import ENV, ROOT, command, wine_env
 import tunnel
+from account_table import AccountTable
 
 LABELS = {"stopped": "หยุดอยู่", "starting": "กำลังเริ่ม", "running": "กำลังทำงาน",
           "confirming": "รอยืนยันบัญชีจริง", "clock-paused": "พักเพื่อตรวจเวลา", "review": "ตรวจประวัติ MT5"}
@@ -78,7 +79,14 @@ class Panel(QWidget):
         for row in (self.head, self.account, self.note, self.info, self.results):
             layout.addWidget(row)
         self.tabs = QTabWidget()
-        layout.addWidget(self.tabs)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setMinimumHeight(173)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        scroll.setWidget(self.tabs)
+        layout.addWidget(scroll, 1)
+        self.history_dialog = None
+        self.check_required = False
 
         def tab(name):
             page = QWidget()
@@ -100,7 +108,9 @@ class Panel(QWidget):
             box.addLayout(row)
 
         account = tab("บัญชี MT5")
-        account.addWidget(label("ครั้งแรกให้ผูกเดโม • ก่อนเปลี่ยนบัญชีให้หยุดบอท ตรวจไม้เดิม แล้วสลับใน MT5 ตัวเดิมและเปิด GOLD"))
+        self.picker = AccountTable(self)
+        account.addWidget(self.picker)
+        self.tabs.currentChanged.connect(lambda index: self.picker.scan() if index == 0 else None)
         buttons(account, ("bind", "ผูกเดโม", self.bind_demo), ("preview", "ซ้อม 4 ฟอร์ม", self.rehearse),
                 ("mt5", "เปิด MT5", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile("/Applications/MetaTrader 5.app"))))
         self.manage = QCheckBox("ใช้ CANCEL และ BREAKEVEN เฉพาะการเริ่มครั้งถัดไป")
@@ -142,7 +152,7 @@ class Panel(QWidget):
                 ("guide", "คู่มือ", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(ROOT / "macos/README.md")))))
         layout.addWidget(label("การหยุดบอทจะไม่ปิดไม้เดิมหรือยกเลิก Pending ตรวจแท็บ Trade ใน MT5 เสมอ",
                                "font-size:13px; color:#536779;"))
-        self.resize(618, 650)
+        self.resize(656, min(920, self.screen().availableGeometry().height() - 58))
         self.proc = self.agent = self.awake = None
         self.state = {}
         self.verified.connect(self.link)
@@ -223,6 +233,7 @@ class Panel(QWidget):
         self.manage.setChecked(False)
         self.waiting = False
         self.state = {}
+        self.picker.reset()
         self.last = time.time()
         self.last_response = self.last
         self.proc = QProcess(self)
@@ -258,7 +269,7 @@ class Panel(QWidget):
                 self.note.setText("การเชื่อมต่อขาดหรือเครื่องพัก ตรวจ MT5 ก่อนเริ่มใหม่")
                 return
         self.last = now
-        if not self.waiting and self.phase not in ("preview", "binding"):
+        if not self.waiting and self.phase not in ("preview", "binding", "switching", "reviewing"):
             self.waiting = True
             self.send("status")
 
@@ -275,16 +286,41 @@ class Panel(QWidget):
             if action == "status":
                 self.waiting = False
                 self.last_response = time.time()
+            if action == "list_accounts":
+                self.picker.loaded(msg)
+                continue
+            if action == "switch_account":
+                self.phase = "idle"
+                self.state = {}
+                self.note.setText(msg.get("error") or msg["result"])
+                self.render()
+                self.tick()
+                continue
             if "error" in msg:
                 self.problem(msg["error"])
                 continue
             result = msg["result"]
             if action == "status":
+                if self.phase == "switching":
+                    continue
+                old = self.state
                 self.state = result
+                if (not old or old.get("identity") != result["identity"] or result.get("stale_list")
+                        or old.get("bound") != result["bound"] or old.get("health") != result["health"]):
+                    self.picker.reset()
+                    if self.history_dialog:
+                        self.history_dialog.reject()
+                    if old and old.get("identity") != result["identity"]:
+                        self.check_required = True
+                        self.challenge = ""
+                        self.manage.setChecked(False)
+                        if self.phase == "idle":
+                            self.note.setText("บัญชีเปลี่ยน • กดตรวจสอบบัญชี MT5 ก่อนเริ่ม")
+                    self.picker.scan()
                 if self.api_identity != result["identity"] or result["issue"]:
                     self.api_identity, self.api_ready = "", None
                     self.manage.setChecked(False)
-                if self.phase in ("arming", "trading") and self.intent != result["identity"]:
+                if self.phase in ("arming", "trading") and (self.intent != result["identity"] or result["issue"]):
                     self.problem("บัญชีเปลี่ยน ตรวจ MT5 ก่อนเริ่มรอบใหม่")
                     continue
                 if self.phase in ("arming", "trading"):
@@ -298,6 +334,10 @@ class Panel(QWidget):
                         QTimer.singleShot(0, self.confirm_real)
             elif action == "account":
                 self.phase = "idle"
+                if self.request_identity != self.state.get("identity"):
+                    self.problem("บัญชีเปลี่ยน กดตรวจสอบบัญชี MT5 อีกครั้ง")
+                    continue
+                self.check_required = False
                 self.api_identity = self.request_identity
                 self.api_ready = result
                 self.note.setText("ตรวจบัญชีแล้ว • " + self.state["account"])
@@ -332,6 +372,7 @@ class Panel(QWidget):
         s = self.state
         idle = self.phase == "idle" and bool(s) and s.get("health") == "offline"
         running = self.phase in ("arming", "trading")
+        self.picker.controls()
         self.mt5.setEnabled(idle)
         self.guide.setEnabled(True)
         self.history.setEnabled(bool(s))
@@ -357,15 +398,17 @@ class Panel(QWidget):
                                 else "รอ TEST รอบนี้ • ตรวจ URL และ Message ใน Alert Log") + "\n" + self.test_id)
         else:
             self.proof.setText("กดรับเพื่อบันทึก แล้วคัดลอก URL และข้อความแยกกัน • ไม่ส่งออเดอร์")
-        self.preview.setEnabled(idle and not s["issue"] and not s["real"])
+        self.preview.setEnabled(bool(idle and not s["issue"] and not s["real"] and
+                                     not s.get("management_review") and s.get("mode") == "stopped"))
         self.record.setEnabled(idle)
         self.copy.setEnabled(self.phase == "record")
         review = s.get("management_review")
         self.start.setText("ตรวจผลจัดการไม้" if review else "เริ่มทำงาน")
         self.start.setEnabled(bool(idle and not s["issue"] and s["identity"] and
-                                   (review or (s["configured"] and s["clock"] and s["clock"][0] == 1))))
+                                   (review or (not self.check_required and s.get("mode") == "stopped"
+                                    and s["configured"] and s["clock"] and s["clock"][0] == 1))))
         self.stop.setEnabled(self.phase in ("linking", "record", "arming", "trading"))
-        headings = {"linking":"กำลังตรวจ HTTPS…", "record":"บันทึกอย่างเดียว", "arming":"ตรวจบัญชีก่อนเริ่ม",
+        headings = {"switching":"กำลังสลับบัญชีใน MT5…", "linking":"กำลังตรวจ HTTPS…", "record":"บันทึกอย่างเดียว", "arming":"ตรวจบัญชีก่อนเริ่ม",
                     "binding":"กำลังตรวจบัญชี MT5…" if s.get("bound") else "กำลังผูกบัญชีเดโม…", "preview":"กำลังซ้อม ไม่ส่งคำสั่ง", "stopping":"กำลังหยุด…",
                     "error":"ตรวจการเชื่อมต่อไม่ได้"}
         self.head.setText(headings.get(self.phase, LABELS.get(s.get("mode"), "กำลังตรวจเครื่อง…")))
@@ -382,6 +425,36 @@ class Panel(QWidget):
         if running and s["real"]:
             self.note.setText("บัญชีเงินจริง • ตรวจขนาดล็อตและรายการใน MT5")
 
+    def confirm_switch(self):
+        row = self.picker.selected()
+        if not row or not self.picker.switch.isEnabled():
+            return
+        source = self.state["identity"]
+        generation = self.picker.serial
+        prompt = (f"จาก {self.state['account']}\nไปยัง {row['label']} • CastleMarket-Server\n\n"
+                  "ปลายทางอาจเป็นบัญชีเงินจริง ไม้เดิมและ Pending ยังมีผล\n"
+                  "บอทจะยังหยุดอยู่ การเริ่มเทรดต้องยืนยันแยกต่างหาก\n\nยืนยันสลับบัญชีใน MT5 หรือไม่?")
+        if not question(self, "ยืนยันสลับบัญชี", prompt):
+            return
+        if (not self.picker.switch.isEnabled() or self.state.get("identity") != source
+                or generation != self.picker.serial or row != self.picker.selected()):
+            self.note.setText("บัญชีเปลี่ยน กรุณารีเฟรชแล้วเลือกใหม่")
+            return
+        self.phase = "switching"
+        self.check_required = True
+        self.request_identity = self.api_identity = self.challenge = self.intent = ""
+        self.api_ready = None
+        self.next_manage = False
+        self.manage.setChecked(False)
+        self.picker.reset()
+        self.state = {}
+        self.results.clear()
+        self.account.setText("กำลังตรวจบัญชีปลายทาง")
+        self.info.clear()
+        self.note.clear()
+        self.render()
+        self.send("switch_account", token=row["token"], confirmed=True)
+
     def bind_demo(self):
         if self.state.get("bound"):
             if self.state["issue"] or not self.state["identity"]:
@@ -390,6 +463,7 @@ class Panel(QWidget):
             self.manage.setChecked(False)
             self.api_ready = None
             self.note.clear()
+            self.check_required = True
             self.request_identity = self.state["identity"]
             self.phase = "binding"
             self.render()
@@ -478,7 +552,7 @@ class Panel(QWidget):
         timer.start(90000)
         accepted = dialog.exec() == QMessageBox.Yes
         timer.stop()
-        if self.phase == "arming" and self.challenge == challenge:
+        if self.phase == "arming" and self.challenge == challenge and self.intent == self.state.get("identity"):
             if accepted:
                 self.send("approve", challenge=challenge)
             else:
@@ -487,18 +561,20 @@ class Panel(QWidget):
     def show_history(self):
         s = self.state
         dialog = QMessageBox(self)
+        self.history_dialog = dialog
         dialog.setWindowTitle("ประวัติในบัญชีนี้")
         dialog.setTextFormat(Qt.PlainText)
         dialog.setText("\n".join(s["events"][:8]) or "ยังไม่มีรายการในบัญชีนี้")
         copy = dialog.addButton("คัดลอกข้อความขอความช่วยเหลือ", QMessageBox.ActionRole)
         dialog.addButton(QMessageBox.Close)
         dialog.exec()
-        if dialog.clickedButton() == copy:
+        self.history_dialog = None
+        if dialog.clickedButton() == copy and s["identity"] == self.state.get("identity"):
             QApplication.clipboard().setText(s["help"])
 
     def problem(self, message):
         self.note.setText(message)
-        if self.phase in ("preview", "binding", "idle"):
+        if self.phase in ("preview", "binding", "reviewing", "idle"):
             self.phase = "idle"
             self.render()
         else:
