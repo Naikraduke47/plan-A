@@ -46,7 +46,7 @@ def history(broker, start):
 FORMS = ("BUY", "SELL", "BUY STOP", "SELL STOP")
 
 
-def run(kind, expected_identity=None):
+def run(kind, expected_identity=None, *, on_pass=None, before_form=None):
     from check_demo import check
     with worker_lock(STATE):
         ensure((STATE / "mt5-worker.stop").is_file(), "Press Stop Bot before preview")
@@ -64,6 +64,8 @@ def run(kind, expected_identity=None):
                 label = side + (" STOP" if mode == "pending" else "")
                 if kind not in (mode, "all", label.lower().replace(" ", "-")):
                     continue
+                if before_form:
+                    before_form(label)
                 print("checking", label, flush=True)
                 ensure((STATE / "mt5-worker.stop").is_file(), "stop state changed")
                 clock.check(refresh=True)
@@ -76,6 +78,8 @@ def run(kind, expected_identity=None):
                 finally:
                     time.sleep(0.5)
                     ensure(history(broker, start) == before, "account history changed; inspect MT5")
+                if on_pass:
+                    on_pass(label)
                 print("passed", label, details, "previewed, no new orders or deals", flush=True)
 
 
