@@ -103,16 +103,20 @@ def entry_result(event, proof=None):
         reason = event.result.removeprefix("ข้าม • ")
         if event.points and reason == "ราคาเกินระยะที่กำหนด":
             reason = "ราคาเกินเกณฑ์"
-        return "ไม่เข้าไม้ • " + reason
+        return "ไม่เข้าไม้ • " + (reason or "ไม่มีสาเหตุในบันทึก")
     if event.status in ("uncertain", "reviewed", "owner_reviewed"):
         return "ยังยืนยันไม่ได้ • ตรวจ History ใน MT5 ห้ามส่งซ้ำ"
     if event.status == "filled":
         return {"open": "เข้าไม้แล้ว • ยังเปิดอยู่", "closed": "เข้าไม้แล้ว • ปิดแล้ว"}.get(
             proof, "เข้าไม้แล้ว • ยืนยันดีลใน MT5")
     if event.status == "placed":
+        if not proof or proof == "unverified":
+            if event.outcome == "filled":
+                return "เข้าไม้แล้ว • Pending จับคู่แล้ว"
+            proof = event.outcome
         return {"open": "เข้าไม้แล้ว • ยังเปิดอยู่", "closed": "เข้าไม้แล้ว • ปิดแล้ว",
                 "waiting": "วาง Pending แล้ว • รอราคา", "expired": "ไม่เข้าไม้ • Pending หมดอายุ",
-                "failed": "ไม่เข้าไม้ • โบรกเกอร์ปฏิเสธ", "canceled": "Pending ถูกยกเลิก",
+                "failed": "ไม่เข้าไม้ • โบรกเกอร์ปฏิเสธ", "canceled": "ไม่เข้าไม้ • Pending ถูกยกเลิก",
                 "partial": "จับคู่บางส่วน • ตรวจ MT5"}.get(proof, "วาง Pending แล้ว • ตรวจผลใน MT5")
     if event.stage == "SIGNAL" and event.status in ("", "recorded"):
         return "ไม่เข้าไม้ • " + event.result.removeprefix("ไม่ได้ส่ง • ")
@@ -126,7 +130,7 @@ def latest_entry(s):
         return "อ่านประวัติไม่ได้ • ตรวจ MT5"
     event = s.entry
     if not event:
-        return "ยังไม่มีสัญญาณเข้าไม้" if s.mode == "running" else "ยังไม่มีประวัติสัญญาณเข้าไม้"
+        return "ยังไม่มีสัญญาณเข้าไม้ในรอบนี้" if s.mode in ("running","clock-paused") else "ยังไม่มีประวัติสัญญาณเข้าไม้"
     active = s.mode in ("running", "clock-paused")
     if active and event.session != s.session:
         return "ยังไม่มีสัญญาณเข้าไม้ในรอบนี้"

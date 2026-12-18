@@ -24,7 +24,7 @@ def payload(source):
                     ("bridge", "install", "panel", "readiness", "runtime", "setup", "setup_guide", "mac_accounts",
                      "wine_profile", "account_table", "uninstall", "timed_demo", "distribution", "mac_service"))
     required.update("mt5-screen-trader/" + name + ".py" for name in
-                    ("agent_demo", "mt5_accounts", "mt5_labels", "mt5_worker", "self_service", "entry_price", "panel_state"))
+                    ("agent_demo", "mt5_accounts", "mt5_labels", "mt5_worker", "self_service", "entry_price", "entry_report", "panel_state"))
     if not required.issubset(names) or len(names) != len(set(names)):
         raise ValueError("incomplete payload")
     for name in names:

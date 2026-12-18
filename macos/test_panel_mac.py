@@ -398,10 +398,49 @@ class PanelTest(unittest.TestCase):
 
     def test_results_separate_history_system_and_entry(self):
         p = self.p
-        p.state.update(last="older",entry="201/200",system_issue="tunnel")
+        p.state.update(last="older",entry="18/12 12:00:10  SELL 0.01 ล็อต\nไม่เข้าไม้ • ราคาเกินเกณฑ์\nเสียเปรียบ 201/200 จุด • เกิน 1 จุด",system_issue="tunnel")
         p.render()
-        for value in ("older","201/200","tunnel"):
-            self.assertEqual(p.results.text().count(value),1)
+        self.assertEqual(p.results.text(), "tunnel")
+        self.assertFalse(p.latest.isHidden())
+        self.assertIn("SELL", p.entry_title.text())
+        self.assertIn("ไม่เข้าไม้", p.entry_message.text())
+        self.assertIn("201/200", p.entry_message.text())
+        self.assertNotIn("older", p.entry_message.text())
+        p.state.update(entry="ยังไม่มีสัญญาณเข้าไม้ในรอบนี้")
+        p.render()
+        self.assertIn("ยังไม่มีสัญญาณ",p.entry_message.text())
+        self.assertNotIn("SELL",p.entry_title.text())
+        p.state.update(identity="",issue="changed")
+        p.render()
+        self.assertTrue(p.latest.isHidden())
+        self.assertFalse(p.entry_message.text())
+
+    def test_history_tabs_and_late_response(self):
+        p = self.p
+        p.state.update(entry="last",last="prior",events=["history"])
+        p.render()
+        p.show_history()
+        dlg = p.history_dialog
+        self.assertEqual(p.send.call_args.kwargs["period"], "day")
+        stale = p.report_serial
+        dlg.tabs.setCurrentIndex(1)
+        self.assertEqual(p.send.call_args.kwargs["period"], "week")
+        dlg.prev.click()
+        self.assertEqual(p.send.call_args.kwargs["offset"],1)
+        dlg.display(dict(request=stale,result=dict(body="wrong")))
+        self.assertNotIn("wrong",dlg.body.toPlainText())
+        dlg.display(dict(request=p.report_serial,result=dict(title="week",totals="3",body="why")))
+        self.assertEqual(dlg.body.toPlainText(),"why")
+        self.assertEqual(dlg.totals.text(),"3")
+        dlg.next.click()
+        self.assertEqual(p.send.call_args.kwargs["offset"],0)
+        dlg.tabs.setCurrentIndex(2)
+        self.assertIn("prior",dlg.body.toPlainText())
+        self.assertIn("history",dlg.body.toPlainText())
+        p.state.update(identity="changed")
+        p.render()
+        self.assertIsNone(p.history_dialog)
+        self.assertTrue(all(c.args[0]=="report" for c in p.send.call_args_list))
 
     def test_report_ignores_late_response_and_excludes_identity(self):
         from PySide6.QtWidgets import QPushButton

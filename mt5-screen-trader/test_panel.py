@@ -26,6 +26,125 @@ class PanelTest(TestCase):
         self.s = Snapshot("stopped", TerminalStatus("", "เดโม ••••1234", False, self.account),
                           {}, configured=True, stop_token="none", session="b"*32)
 
+    def test_windows_report_navigation_uses_the_same_account_and_discards_late_data(self):
+        import desktop_panel as ui
+        import entry_report
+        from concurrent.futures import Future
+        p = object.__new__(ui.Panel)
+        p.s = self.s
+        p.pool = Mock()
+        jobs, callbacks, buttons = [], [], {}
+        def submit(fn, path, snapshot, period, offset):
+            self.assertIs(fn, entry_report.view)
+            self.assertEqual(snapshot.terminal.identity,self.account)
+            future = Future()
+            jobs.append((period,offset,future))
+            return future
+        def btn(row, **kwargs):
+            buttons[kwargs["text"]] = kwargs["command"]
+            return Mock()
+        p.pool.submit.side_effect=submit
+        w, box = Mock(), Mock()
+        w.after.side_effect=lambda ms,func:callbacks.append(func)
+        with patch.object(ui,"tk") as tk:
+            tk.Button.side_effect=btn
+            p.report_tabs(w,Mock(),box)
+            buttons["รายสัปดาห์"]()
+            buttons["ก่อนหน้า"]()
+            self.assertEqual([(k,n) for k,n,_ in jobs],[("day",0),("week",0),("week",1)])
+            for i,(_,_,job) in enumerate(jobs):
+                job.set_result(dict(title="period",totals="3",body="report"+str(i)))
+            for callback in callbacks:
+                callback()
+            box.insert.assert_called_with("end","report2")
+            self.assertNotIn("report0",str(box.insert.call_args_list))
+            buttons["ถัดไป"]()
+            p.s=replace(self.s,terminal=TerminalStatus("changed"))
+            callbacks[-1]()
+            w.destroy.assert_called_once()
+
+    def test_calendar_reports_filter_account_and_count_all_entries_not_notifications(self):
+        import json
+        import entry_report as reports
+        from datetime import datetime
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        j = Journal(root/"alerts.sqlite3")
+        monday = datetime(2026, 12, 14, tzinfo=reports.THAI).timestamp()
+        day = monday + 4*86400
+        with closing(j.connect()) as db, db:
+            def sample(key, timestamp, status, note="", account=self.account):
+                payload = json.dumps(dict(side="SELL",lots="0.02",entry="3000"))
+                db.execute("INSERT INTO signals VALUES(?,?,?,?,?,?)",(key,payload,"demo",status,note,timestamp))
+                db.execute("INSERT INTO desktop_events VALUES(NULL,?,?,?,?,NULL)",("round",account,timestamp,key))
+            sample("sunday", monday-1, "filled")
+            sample("monday", monday, "filled")
+            sample("previous", day-1, "skipped", "signal_expired")
+            sample("entered",day,"filled")
+            sample("tomorrow",day+86400,"filled")
+            sample("other",day,"filled",account="a"*64)
+            sample("missing",day,"uncertain","private raw data")
+            sample("rejected",day,"rejected","signal_in_future")
+            sample("record",day,"recorded","clock paused")
+            for n in range(31):
+                sample(str(n),day+n,"skipped","entry price moved beyond limit: quote=2997.99 "
+                       "adverse_points=201 limit=200 spread_points=9 entry=3000 secret")
+            db.execute("CREATE TABLE planb_receipts(id INTEGER PRIMARY KEY,received_utc REAL,event_json TEXT)")
+            for index,stage in enumerate(("FILLED","STOP_LOSS_HIT","CANCEL","BREAKEVEN","TAKE_PROFIT_HIT","PREP","SIGNAL")):
+                db.execute("INSERT INTO planb_receipts VALUES(?,?,?)",(index,day,json.dumps(dict(stage=stage,side="BUY"))))
+                db.execute("INSERT INTO desktop_events VALUES(NULL,?,?,?,NULL,?)",("round",self.account,day,index))
+        def get(period, offset=0):
+            return reports.report(j.path,self.account,period,offset,now=day+3600)
+        report = get("day")
+        self.assertEqual(report["title"],"18/12/2026")
+        self.assertEqual([report[k] for k in ("total","entered","missed","waiting")],[37,1,34,2])
+        self.assertEqual(report["reasons"][0],("ราคาเกินเกณฑ์",31))
+        self.assertEqual(sum(n for _,n in report["reasons"]),report["missed"])
+        totals, body = reports.lines(report)
+        self.assertIn("เกิน 1 จุด",body)
+        self.assertIn("รอผล 2",totals)
+        self.assertNotIn("secret",body)
+        self.assertNotIn("private",body)
+        self.assertNotIn(self.account,body)
+        self.assertEqual(get("day",1)["total"],1)
+        self.assertEqual(get("week")["title"], "14/12/2026 – 20/12/2026")
+        self.assertEqual(get("week")["total"],39)
+        self.assertEqual(get("week",1)["total"],1)
+        self.assertEqual(get("week",2)["total"],0)
+        self.assertIsNone(get("week",-1))
+        self.assertIsNone(reports.report(j.path,"","day"))
+        (root/"bad").write_bytes(b"invalid database")
+        self.assertIsNone(reports.report(root/"bad",self.account,"day"))
+
+    def test_pending_summary_requires_confirmed_broker_outcome(self):
+        import json
+        import entry_report as reports
+        j = Journal(Path(self.enterContext(tempfile.TemporaryDirectory()))/"log.sqlite3")
+        stamp = time.time()
+        with closing(j.connect()) as db, db:
+            db.execute("CREATE TABLE planb_receipts(id INTEGER PRIMARY KEY,received_utc REAL,event_json TEXT)")
+            db.execute("CREATE TABLE desktop_pending(receipt INTEGER,account_key TEXT,status TEXT,note TEXT)")
+            for key in range(1,7):
+                db.execute("INSERT INTO planb_receipts VALUES(?,?,?)",(key,stamp,json.dumps(dict(stage="PREP",side="SELL"))))
+                db.execute("INSERT INTO desktop_events VALUES(?,?,?,?,NULL,?)",(key,"round",self.account,stamp,key))
+                db.execute("INSERT INTO desktop_pending VALUES(?,?,'placed',?)",(key,self.account,str(key)))
+        events = activity.read_events(j.path,self.account)
+        self.assertEqual(reports.report(j.path,self.account,"day",now=stamp)["waiting"],6)
+        for event, state in zip(events,("open","closed","waiting","canceled","expired","failed")):
+            activity.remember_pending(j.path,self.account,event,state)
+        report = reports.report(j.path,self.account,"day",now=stamp)
+        self.assertEqual([report[k] for k in ("total","entered","missed","waiting")],[6,2,3,1])
+        self.assertIn("จับคู่แล้ว",panel_state.entry_result(activity.read_events(j.path,self.account)[0]))
+        self.assertEqual(reports.report(j.path,"x"*64,"day",now=stamp)["total"],0)
+        # The older waiting order (ticket 4) can expire after later entries.
+        api = Mock()
+        api.ORDER_STATE_EXPIRED = 2
+        api.history_orders_get.return_value = [Obj(symbol="GOLD",ticket=4,state=2)]
+        api.positions_get.return_value = api.orders_get.return_value = ()
+        activity.update_book(api, Mock(symbol="GOLD"), j.path, dict(account_key=self.account))
+        self.assertEqual(reports.report(j.path,self.account,"day",now=stamp)["missed"],4)
+        api.history_orders_get.return_value = [Obj(symbol="GOLD",ticket=4,state=2,volume_initial=.1,volume_current=.04)]
+        self.assertEqual(activity.reconcile(api,events[2],(),()),"partial")
+
     def test_fails_closed_and_allows_stop_during_start(self):
         self.assertEqual(control(self.s, self.clock)[0], "Start")
         self.assertFalse(control(self.s, None)[0])

@@ -38,6 +38,7 @@ mt5-screen-trader/demo_pending_once.py
 mt5-screen-trader/demo_target.py
 mt5-screen-trader/desktop_panel.py
 mt5-screen-trader/entry_price.py
+mt5-screen-trader/entry_report.py
 mt5-screen-trader/first_run.py
 mt5-screen-trader/first_run_ui.py
 mt5-screen-trader/guided_setup.py

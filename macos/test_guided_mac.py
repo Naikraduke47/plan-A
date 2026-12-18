@@ -179,6 +179,18 @@ class Guided(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     service.demo_chart(self.state,ID)
 
+    def test_report_requires_matching_current_account(self):
+        b = object.__new__(bridge.Bridge)
+        s = Obj(terminal=Obj(identity=ID,issue=""))
+        msg = dict(action="report",identity=ID,offset=0,period="week")
+        with patch.object(bridge.bot_status,"inspect_state",return_value=s), patch.object(bridge,"DB",self.state/"missing"):
+            result=b.handle(msg)
+            self.assertIn("ทั้งหมด 0",result["totals"])
+            self.assertIn("ยังไม่มีสัญญาณ",result["body"])
+            self.assertIsNone(b.handle(dict(msg,identity="b"*64)))
+            s.terminal.issue="verify"
+            self.assertIsNone(b.handle(msg))
+
     def test_price_edges(self):
         for side in ("BUY","SELL"):
             for delta in (-3,199,200,201):
