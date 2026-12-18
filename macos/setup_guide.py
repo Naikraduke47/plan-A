@@ -161,14 +161,22 @@ class Guide(QWidget):
             if level == "ผ่าน":
                 continue
             go = QPushButton("ไปดู")
+            go.setAutoDefault(False)
             go.clicked.connect(lambda _,dest=page: self.fix(dialog,dest))
             table.setCellWidget(i,3,go)
         table.verticalHeader().setDefaultSectionSize(40)
         copy = QPushButton("คัดลอกรายงาน")
-        text = "\n".join(["NONG ZUUS Mac " + updates.VERSION + " • " + stamp(result["checked"]),
+        text = "\n".join(["NONG ZUUS Mac " + updates.VERSION + " • " + p.build + " • " + stamp(result["checked"]),
                          *(" • ".join(r[:3]) for r in rows)])
         copy.clicked.connect(lambda:QApplication.clipboard().setText(text))
-        box.addWidget(copy)
+        copy.setAutoDefault(False)
+        close = QPushButton("ปิดรายงาน")
+        close.setDefault(True)
+        close.clicked.connect(dialog.accept)
+        actions = QHBoxLayout()
+        actions.addWidget(copy)
+        actions.addWidget(close)
+        box.addLayout(actions)
         dialog.resize(620, min(660, p.screen().availableGeometry().height()-80))
         dialog.setAttribute(Qt.WA_DeleteOnClose)
         dialog.open()

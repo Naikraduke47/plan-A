@@ -359,7 +359,11 @@ class PanelTest(unittest.TestCase):
             text=clipboard.return_value.setText.call_args.args[0]
             self.assertNotIn("key",text)
             self.assertIn("พร้อม",text)
-        dialog.reject()
+            self.assertIn(p.build, text)
+        close = next(b for b in dialog.findChildren(QPushButton) if b.text() == "ปิดรายงาน")
+        self.assertTrue(close.isDefault())
+        close.click()
+        self.assertIsNone(p.wizard.report_dialog)
 
 
 if __name__ == "__main__":
