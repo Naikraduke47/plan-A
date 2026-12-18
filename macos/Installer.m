@@ -8,7 +8,7 @@ int main(void) {
         [app activateIgnoringOtherApps:YES];
         NSAlert *prompt = [NSAlert new];
         prompt.messageText = @"ติดตั้ง NONG ZUUS บน Mac";
-        prompt.informativeText = @"โปรดออกจากบอทก่อนติดตั้ง ต้องใช้ Python 3.11–3.14 และ MetaTrader 5 จาก MetaQuotes\n\nโปรแกรมจะดาวน์โหลดส่วนประกอบ สร้างไอคอนบน Desktop และเปิดแผงตั้งค่าโดยยังไม่เริ่มเทรด";
+        prompt.informativeText = @"โปรดออกจากบอทก่อนติดตั้ง ต้องใช้ Python 3.11–3.14 และ MetaTrader 5 จาก MetaQuotes\n\nโปรแกรมจะดาวน์โหลดส่วนประกอบ สร้างไอคอนบน Desktop และใน Applications ของคุณ และเปิดแผงตั้งค่าโดยยังไม่เริ่มเทรด";
         [prompt addButtonWithTitle:@"ติดตั้ง"];
         [prompt addButtonWithTitle:@"ยกเลิก"];
         if ([prompt runModal] != NSAlertFirstButtonReturn) return 0;

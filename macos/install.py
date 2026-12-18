@@ -50,12 +50,20 @@ def activate(root):
     for path in paths:
         check(path)
     previous_manifest = SUPPORT / "launcher.json"
+    known = 2
     if previous_manifest.exists():
         expected = json.loads(previous_manifest.read_text())
-        if not isinstance(expected, list) or len(expected) != 2 or any(
+        if not isinstance(expected, list) or len(expected) not in (2, len(paths)) or any(
                 path.exists() and fingerprint(path) != value for path,value in zip(paths, expected)):
             raise ValueError("modified shortcut")
+        known = len(expected)
+    # An older receipt covers only the original Desktop files. Do not take over
+    # a user-created ICNS or an unrelated Applications bundle during migration.
+    if any(p.exists() for p in paths[known:]):
+        raise ValueError("untracked launcher files")
     previous = [p.read_bytes() if p.exists() else None for p in paths]
+    missing_dirs = {folder for p in paths for folder in p.parents
+                    if folder.name in ("NONG ZUUS.app", "Contents", "MacOS", "Resources") and not folder.exists()}
     record(root)
     marker = SUPPORT / "launcher.new"
     if marker.exists():
@@ -72,6 +80,11 @@ def activate(root):
                     path.write_bytes(data)
             elif path.is_file():
                 path.unlink()
+        for folder in sorted(missing_dirs, key=lambda d: -len(d.parts)):
+            try:
+                folder.rmdir()
+            except OSError:
+                pass
         raise
     finally:
         mac_setup.ROOT = original

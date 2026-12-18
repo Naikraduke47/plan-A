@@ -94,6 +94,8 @@ class InstallTest(unittest.TestCase):
                     root = home / "versions" / version
                     root.mkdir(parents=True)
                     (root / "VERSION").write_text(version)
+                    (root / "macos").mkdir()
+                    (root / "macos/NongZuus.icns").write_bytes((install.ROOT / "macos/NongZuus.icns").read_bytes())
                     with patch.object(setup, "ROOT", root):
                         setup.shortcut()
                     launcher = home / "Desktop/NONG ZUUS.app/Contents/MacOS/Zuus"
@@ -142,6 +144,69 @@ class DistributionTest(unittest.TestCase):
         script.write_bytes(script.read_bytes().replace(b"\n", b"\r\n"))
         with self.assertRaises(ValueError):
             self.d.payload(self.src)
+
+    def test_upgrade_desktop_only_and_remove_both_launchers(self):
+        import json
+        import plistlib
+        from PySide6.QtGui import QImage
+        desktop, applications = self.d.launcher_groups()
+        info, script, icon = desktop
+        script.parent.mkdir(parents=True)
+        info.write_bytes(plistlib.dumps({"CFBundleIdentifier": "com.naikraduke.nong-zuus"}))
+        script.write_text("#!/bin/zsh\nset -e\numask 077\ncd /old\nexec .venv/mac/bin/python -B macos/panel.py\n")
+        receipt = self.support / "launcher.json"
+        receipt.write_text(json.dumps([self.d.fingerprint(f) for f in (info, script)]))
+        root, _ = install.deploy(self.src)
+        self.assertEqual(len(json.loads(receipt.read_text())), 6)
+        for plist, launcher, resource in (desktop, applications):
+            self.assertEqual(plistlib.loads(plist.read_bytes())["CFBundleIconFile"], resource.name)
+            self.assertIn(str(root), launcher.read_text())
+            self.assertTrue(launcher.stat().st_mode & 0o100)
+            self.assertEqual(resource.read_bytes(), (self.src / "macos" / self.d.ICON).read_bytes())
+        image = QImage(str(icon)).scaled(64, 64)
+        self.assertFalse(image.isNull())
+        self.assertEqual(image.pixelColor(0, 0).alpha(), 0)
+        self.assertEqual(image.pixelColor(32, 10).name(), "#0d3f52")
+        self.assertEqual(image.pixelColor(17, 25).name(), "#ffffff")
+        self.assertEqual(image.pixelColor(51, 44).name(), "#7fffd4")
+        self.assertEqual(self.d.uninstall(self.support), 0)
+        for group in (desktop, applications):
+            self.assertFalse(group[0].parent.parent.exists())
+
+    def test_unowned_applications_and_modified_icon_are_kept(self):
+        desktop, applications = self.d.launcher_groups()
+        foreign = applications[0]
+        foreign.parent.mkdir(parents=True)
+        foreign.write_bytes(b"another app")
+        with self.assertRaises(ValueError):
+            install.deploy(self.src)
+        self.assertEqual(foreign.read_bytes(), b"another app")
+        self.assertFalse(desktop[0].exists())
+        foreign.unlink()
+        foreign.parent.rmdir()
+        foreign.parent.parent.rmdir()
+        install.deploy(self.src)
+        applications[2].write_bytes(b"user icon")
+        with self.assertRaises(ValueError):
+            install.deploy(self.src)
+        self.assertGreater(self.d.uninstall(self.support), 0)
+        self.assertEqual(applications[2].read_bytes(), b"user icon")
+        self.assertFalse(desktop[0].exists())
+
+    def test_failed_second_launcher_rolls_back_first_and_allows_retry(self):
+        desktop, applications = self.d.launcher_groups()
+        original = Path.replace
+
+        def fail_on_script(source, target):
+            if target == applications[1]:
+                raise OSError("write failed")
+            return original(source, target)
+
+        with patch.object(Path, "replace", fail_on_script), self.assertRaises(OSError):
+            install.deploy(self.src)
+        self.assertFalse(any(p.exists() for p in self.d.icon_files()))
+        install.deploy(self.src)
+        self.assertTrue(all(p.is_file() for p in self.d.icon_files()))
 
     def test_legacy_english_receipt_and_untracked_collision(self):
         import json
