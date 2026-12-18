@@ -11,6 +11,7 @@ import MetaTrader5 as mt5
 import win32gui
 import win32process
 from bot_status import inspect_state, mt5_status
+import mt5_labels as labels
 from demo_target import DemoTarget, SERVER
 from first_run_ui import terminal_windows
 from mt5_accounts import Account, AccountError, AccountList, can_switch, configured_target
@@ -67,6 +68,89 @@ class Listing(AccountList):
     history_read: bool = True
 
 
+# A missing account label is not proof of a real account. Only an explicit
+# check or a confirmed switch may establish the type, never a background poll.
+VERIFY = "กดตรวจสอบบัญชี MT5 เพื่อยืนยันประเภทบัญชี"
+_proof = None
+
+
+def title_key(title):
+    english = labels.ACCOUNT.match(title)
+    if english and english[3] in ("Demo Account", "Real Account") and title[english.end():].startswith("Hedge - "):
+        return None
+    m = re.match(r"^([1-9][0-9]{0,17}) - " + re.escape(SERVER) +
+                 r"(?:: (" + "|".join(labels.KINDS) + r"))? - (?:" + "|".join(labels.HEDGES) + r") - ", title)
+    return (int(m[1]), labels.KINDS.get(m[2]), m[0]) if m else None
+
+
+def verified_title(path, hwnd, title):
+    global _proof
+    key = title_key(title)
+    if _proof and key:
+        target, handle, pid, prefix = _proof
+        if (path == target.terminal and handle == hwnd and prefix == key[2]
+                and win32process.GetWindowThreadProcessId(hwnd)[1] == pid):
+            return target
+    _proof = None
+    return None
+
+
+def attest(target, handle, pid):
+    global _proof
+    _proof = None
+    if window(target.terminal) != (handle, pid):
+        return False
+    key = title_key(win32gui.GetWindowText(handle))
+    if (not key or target.server != SERVER or target.login != key[0]
+            or key[1] and target.account_type != key[1]):
+        return False
+    current, account = api_identity(target.terminal)
+    if (current != target or not account.trade_allowed
+            or account.margin_mode != mt5.ACCOUNT_MARGIN_MODE_RETAIL_HEDGING
+            or window(target.terminal) != (handle, pid)
+            or title_key(win32gui.GetWindowText(handle)) != key):
+        return False
+    _proof = (target, handle, pid, key[2])
+    return True
+
+
+def confirm_first_demo(target, handle):
+    """The initial binding has no stored identity to verify against yet."""
+    if target.account_type != "demo":
+        raise AccountError(STALE)
+    if not title_key(win32gui.GetWindowText(handle)):
+        return
+    pid = win32process.GetWindowThreadProcessId(handle)[1]
+    try:
+        if (window(target.terminal) != (handle, pid) or not mt5.initialize(path=str(target.terminal), timeout=8000)
+                or not attest(target, handle, pid)):
+            raise AccountError(STALE)
+    finally:
+        mt5.shutdown()
+
+
+def verify_active(state):
+    path = configured_target(state).terminal
+    with worker_lock(state):
+        handle, pid = window(path)
+        s = inspect_state(state)
+        if (not handle or s.mode != "stopped" or not s.stop_set or s.health != "offline"
+                or s.terminal.issue != VERIFY or not title_key(win32gui.GetWindowText(handle))):
+            raise AccountError(STALE)
+        try:
+            if not mt5.initialize(path=str(path), timeout=8000):
+                raise AccountError("เชื่อมต่อ MT5 ไม่ได้ กรุณาตรวจการเข้าสู่ระบบ")
+            target, _ = api_identity(path)
+            if not target or not attest(target, handle, pid):
+                raise AccountError("ข้อมูลบัญชีหรือสิทธิ์ไม่ตรงกับ MT5 กรุณาตรวจอีกครั้ง")
+            screen = mt5_status(target)
+            if screen.identity != target.identity or screen.issue:
+                raise AccountError(screen.issue or STALE)
+            return target.identity
+        finally:
+            mt5.shutdown()
+
+
 def discover(state):
     from first_run import needs_setup
     try:
@@ -88,16 +172,23 @@ def discover(state):
     if not hwnd:
         issue = "เปิด MT5 คนละตัว • เปิดตัวที่ผูกไว้" if terminal_windows() else "ยังไม่เปิด MT5"
     else:
-        pattern = re.compile(r"^([1-9][0-9]{0,17}) - ([^:]+): (Demo|Real) Account - ")
+        pattern = labels.ACCOUNT
         title = win32gui.GetWindowText(hwnd)
         match = pattern.match(title)
-        if not match:
-            issue = ("ตั้งภาษา MT5 เป็นภาษาอังกฤษ" if re.match(r"^\d+ - ", title)
+        verified = verified_title(path, hwnd, title)
+        if verified:
+            active = verified
+            identity = active.identity
+            rows[active.login] = Account(active.login, active.account_type, ACTIVE)
+        elif title_key(title):
+            issue = VERIFY
+        elif not match:
+            issue = ("ตรวจชื่อบัญชีและเซิร์ฟเวอร์ใน MT5" if re.match(r"^\d+ - ", title)
                      else "ยังไม่พบการล็อกอิน • เข้าสู่ระบบใน MT5")
         elif match[2] != SERVER:
             issue = "เซิร์ฟเวอร์ไม่ตรง • เลือก CastleMarket-Server"
         else:
-            active = DemoTarget(int(match[1]), path, SERVER, match[3].lower())
+            active = DemoTarget(int(match[1]), path, SERVER, labels.KINDS[match[3]])
             identity = active.identity
             rows[active.login] = Account(active.login, active.account_type, ACTIVE)
         try:
@@ -119,7 +210,10 @@ def discover(state):
     if window(path) != (hwnd, pid):
         raise AccountError(STALE)
     if hwnd:
-        again = pattern.match(win32gui.GetWindowText(hwnd))
+        latest = win32gui.GetWindowText(hwnd)
+        if title_key(latest) != title_key(title):
+            raise AccountError(STALE)
+        again = pattern.match(latest)
         if (match.groups() if match else ()) != (again.groups() if again else ()):
             raise AccountError(STALE)
     return Listing(path, hwnd, identity, tuple(rows.values()), navigator_read=bool(nav), issue=issue,
@@ -206,6 +300,10 @@ class Picker:
                     target, actual = api_identity(listing.terminal)
                     if (target and target.login == item.login
                             and (not item.kind or item.kind == target.account_type)):
+                        if title_key(win32gui.GetWindowText(listing.hwnd)):
+                            if not attest(target, listing.hwnd, listing.pid):
+                                time.sleep(.15)
+                                continue
                         screen = mt5_status(target)
                         if (screen.identity == target.identity
                                 and window(listing.terminal) == (listing.hwnd, listing.pid)):

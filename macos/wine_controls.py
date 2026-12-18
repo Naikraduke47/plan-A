@@ -3,6 +3,7 @@ import ctypes
 from ctypes import wintypes
 import time
 
+import mt5_labels
 import win32api
 import win32con as wc
 import win32gui as gui
@@ -50,8 +51,9 @@ class Control:
     def invoke(self):
         # Only the two tab selectors may use this method. Submission uses the
         # shared worker's separate authorization and ticket reconciliation.
-        if (gui.GetDlgCtrlID(self.handle), self.window_text().replace("&", "")) not in (
-                (11116, "Market Execution"), (11118, "Stop Order")) or not self.is_enabled():
+        cid = gui.GetDlgCtrlID(self.handle)
+        if (cid not in (11116, 11118) or not mt5_labels.button_caption(cid, self.window_text())
+                or not self.is_enabled() or not self.is_visible()):
             raise ValueError("unexpected MT5 tab")
         send(self.handle, wc.BM_CLICK)
 

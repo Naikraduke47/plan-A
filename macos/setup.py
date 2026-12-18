@@ -75,6 +75,7 @@ def install():
 def shortcut():
     from distribution import check, launcher_groups, ICON
 
+    from updates import VERSION
     identifier = "com.naikraduke.nong-zuus"
     for info, launcher, icon in launcher_groups():
         contents = info.parent
@@ -92,6 +93,7 @@ def shortcut():
         icon.parent.mkdir(parents=True, exist_ok=True)
         bundle = dict(CFBundleName="NONG ZUUS", CFBundleIdentifier=identifier,
                       CFBundleExecutable="Zuus", CFBundlePackageType="APPL",
+                      CFBundleShortVersionString=VERSION, CFBundleVersion=VERSION,
                       CFBundleIconFile=ICON, NSHighResolutionCapable=True)
         script = "#!/bin/zsh\nset -e\numask 077\ncd " + shlex.quote(str(ROOT)) + "\nexec .venv/mac/bin/python -B macos/panel.py\n"
         # Replace whole files to avoid leaving partial icons or scripts on an interrupted write.

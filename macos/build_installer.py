@@ -28,7 +28,13 @@ def payload(destination):
                 and name.endswith(".py") and not Path(name).name.startswith(("test","package_","build_","check.py"))}
     if expected - set(files):
         raise ValueError("update macos/payload.txt for " + str(expected - set(files)))
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    inputs = [*files, "macos/Installer.m", "macos/build_installer.py"]
+    if subprocess.run(["git", "diff", "--quiet", revision, "--", *inputs], cwd=ROOT).returncode:
+        raise ValueError("commit changes to Mac installer inputs before packaging")
     distribution.copy_payload(ROOT, destination)
+    (destination / "macos/REVISION").write_text(revision + "\n", encoding="ascii")
+    print("Git", revision, "Build", distribution.build_id(destination))
 
 
 def build_zip(source, archive):

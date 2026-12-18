@@ -6,6 +6,7 @@ import re
 import time
 
 from bot_status import account_label, inspect_state, mt5_status
+import mt5_labels as labels
 from demo_target import SERVER, DemoTarget, read_target, read_trade_target
 from first_run_ui import terminal_windows
 from mt5_worker import worker_lock
@@ -75,7 +76,7 @@ def history_logins(terminal, root):
 def navigator_ids(roots):
     # The Navigator can have a product root above Accounts. Ignore all other servers.
     for root in roots:
-        names = ("Accounts", "บัญชี")
+        names = ("Accounts", "บัญชี", "บัญชีซื้อขาย")
         for node in ([root] if root.text().strip() in names else root.children()):
             if node.text().strip() not in names:
                 continue
@@ -138,13 +139,13 @@ def discover(state):
              "ยังไม่เปิด MT5 • กดเปิด MT5 แล้วล็อกอินและรีเฟรช")
     if hwnd:
         title = win32gui.GetWindowText(hwnd)
-        pattern = r"^([1-9][0-9]{0,17}) - ([^:]+): (Demo|Real) Account - "
+        pattern = labels.ACCOUNT
         match = re.match(pattern, title)
-        issue = "ล็อกอินใน MT5 และเลือกภาษาอังกฤษ แล้วกดรีเฟรช"
+        issue = "ตรวจการเข้าสู่ระบบและประเภทบัญชีใน MT5 แล้วกดรีเฟรช"
         if match and match[2] != SERVER:
             issue = "เซิร์ฟเวอร์ไม่ตรง • เลือก CastleMarket-Server ใน MT5"
         elif match:
-            active = DemoTarget(int(match[1]), path, SERVER, match[3].lower())
+            active = DemoTarget(int(match[1]), path, SERVER, labels.KINDS[match[3]])
             identity = active.identity
             rows[active.login] = Account(active.login, active.account_type, "ใช้งานอยู่")
             issue = ""

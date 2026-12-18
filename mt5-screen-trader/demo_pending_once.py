@@ -8,8 +8,9 @@ import os
 import time
 from urllib.request import build_opener, ProxyHandler
 
+import mt5_labels as ui
 from demo_target import use_desktop_target, SERVER, SYMBOL
-from mt5_screen import DemoTerminal, Desktop, OrderForm, mt5, ensure, win32gui, win32con
+from mt5_screen import checked_button, DemoTerminal, Desktop, OrderForm, mt5, ensure, win32gui, win32con
 from mt5_worker import worker_lock
 from planb import BAR_SECONDS, THAI, parse_message
 from planb_actions import Trade, decide
@@ -49,7 +50,7 @@ def delete_selected(broker, ticket, tag, req, expiry, stopped):
     """Operator opens the ticket. Only the matched, still-active demo order can be deleted."""
     form = OrderForm()
     side = "buy" if req["type"] == mt5.ORDER_TYPE_BUY_STOP else "sell"
-    title = f"Order: #{ticket} {side} stop {req['volume']:.2f} GOLD at {req['price']:.2f}"
+    suffix = f"#{ticket} {side} stop {req['volume']:.2f} GOLD at {req['price']:.2f}"
     while time.time() < expiry - 3 and not stopped():
         dialogs = form.dialogs()
         if not dialogs:
@@ -57,9 +58,11 @@ def delete_selected(broker, ticket, tag, req, expiry, stopped):
             continue
         ensure(len(dialogs) == 1, "multiple dialogs")
         dialog = dialogs[0]
-        ensure(win32gui.GetWindowText(dialog) == title, "wrong ticket dialog")
-        button = Desktop(backend="uia").window(handle=dialog).child_window(
-            auto_id="10400", control_type="Button", visible_only=True, title="Delete").wrapper_object().handle
+        title = win32gui.GetWindowText(dialog)
+        ensure(ui.order_caption(title, suffix) or ui.order_caption(title, suffix.replace(" at ", " ที่ ")),
+               "wrong ticket dialog")
+        control, caption = checked_button(Desktop(backend="uia").window(handle=dialog), dialog, 10400)
+        button = control.handle
         ensure(matching_order(broker, tag, req) == ticket, "pending tag mismatch")
         orders = mt5.orders_get()
         ensure(orders and len(orders) == 1 and orders[0].ticket == ticket and orders[0].comment == tag
@@ -69,7 +72,7 @@ def delete_selected(broker, ticket, tag, req, expiry, stopped):
                and win32gui.GetWindow(dialog, win32con.GW_OWNER) == form.main
                and win32gui.GetWindowText(dialog) == title and win32gui.IsChild(dialog, button)
                and win32gui.GetDlgCtrlID(button) == 10400 and win32gui.IsWindowVisible(button) and win32gui.IsWindowEnabled(button)
-               and win32gui.GetWindowText(button).replace("&", "") == "Delete", "delete unavailable")
+               and win32gui.GetWindowText(button) == caption, "delete unavailable")
         win32gui.SendMessageTimeout(button, win32con.BM_CLICK, 0, 0, win32con.SMTO_ABORTIFHUNG, 1500)
         print("Delete clicked once", ticket, flush=True)
         return

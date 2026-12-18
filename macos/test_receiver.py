@@ -18,6 +18,14 @@ class LocalIngress(unittest.TestCase):
             import receiver
             self.assertTrue(bridge.STATE.is_relative_to(Path(tmp)))
             self.enterContext(patch("bridge.bot_status.clock_status", return_value=(1, "test")))
+            identity = "a"*64
+            inspect = bridge.bot_status.inspect_state
+            def snapshot(state):
+                s = inspect(state)
+                from dataclasses import replace
+                return replace(s, terminal=bridge.bot_status.TerminalStatus("", "demo", False, identity))
+            self.enterContext(patch("bridge.bot_status.inspect_state",side_effect=snapshot))
+            self.enterContext(patch("bridge.receiver.check_tunnel",return_value="ready"))
             service = bridge.Bridge()
             self.assertFalse(service.status()["active"])
             self.assertIsNone(service.serving)
@@ -26,7 +34,9 @@ class LocalIngress(unittest.TestCase):
             with urlopen(root + "/healthz", timeout=3) as response:
                 self.assertEqual(json.load(response)["mode"], "record-only")
             with patch.object(receiver, "receiver_public_url", return_value="https://test.invalid"):
-                test_id = service.handle(dict(action="link", public="https://test.invalid", save=True))
+                with self.assertRaises(ValueError):
+                    service.handle(dict(action="link",public="https://test.invalid",save=True,identity="b"*64))
+                test_id = service.handle(dict(action="link",public="https://test.invalid",save=True,identity=identity))
             self.assertFalse(service.status()["test"])
             req = Request(root + receiver.route(bridge.STATE),
                           json.dumps(dict(event="TEST", signal_id=test_id,
@@ -43,7 +53,9 @@ class LocalIngress(unittest.TestCase):
                     self.assertEqual(json.load(response)["result"], status)
             self.assertTrue(service.status()["test"])
             with patch.object(receiver, "receiver_public_url", return_value="https://test.invalid"):
-                other = service.handle(dict(action="link", public="https://test.invalid", save=True))
+                self.assertTrue(service.status()["progress"]["tested"])
+                other = service.handle(dict(action="link",public="https://test.invalid",save=True,identity=identity))
+                self.assertFalse(service.status()["progress"]["tested"])
             self.assertNotEqual(other, test_id)
             self.assertFalse(service.status()["test"])
             self.assertTrue(bridge.STOP.is_file())

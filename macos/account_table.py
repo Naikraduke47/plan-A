@@ -36,12 +36,18 @@ class AccountTable(QWidget):
         self.grid.setSelectionMode(QAbstractItemView.SingleSelection)
         self.grid.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.grid.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.grid.setFixedHeight(123)
+        self.grid.setFixedHeight(126)
+        self.grid.setShowGrid(False)
+        self.grid.setAlternatingRowColors(True)
+        self.grid.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.grid.verticalHeader().setDefaultSectionSize(31)
+        self.hint_style = "color:#4d6977; font-size:13px;"
+        self.search.setPlaceholderText("ค้นหา")
         self.grid.setStyleSheet("QTableWidget {background:white; gridline-color:#dde5ea;"
                                 "selection-background-color:#106853; selection-color:white}")
         layout.addWidget(self.grid)
         row = QHBoxLayout()
-        self.include = QCheckBox("รวมบัญชีที่ตั้งค่าไว้และประวัติเก่า")
+        self.include = QCheckBox("แสดงบัญชีที่บันทึกไว้ด้วย")
         self.switch = QPushButton("สลับบัญชีที่เลือก")
         row.addWidget(self.include, 1)
         row.addWidget(self.switch)
@@ -49,6 +55,7 @@ class AccountTable(QWidget):
         self.hint = QLabel()
         self.hint.setTextFormat(Qt.PlainText)
         self.hint.setWordWrap(True)
+        self.hint.setStyleSheet(self.hint_style)
         layout.addWidget(self.hint)
         self.refresh.clicked.connect(self.scan)
         self.switch.clicked.connect(panel.confirm_switch)
@@ -85,6 +92,7 @@ class AccountTable(QWidget):
         self.populate()
         if msg.get("error"):
             self.hint.setText(msg["error"])
+            self.hint.show()
 
     def populate(self):
         query = self.search.text()
@@ -95,6 +103,8 @@ class AccountTable(QWidget):
         self.grid.setRowCount(len(self.visible_rows))
         for i, r in enumerate(self.visible_rows):
             for j, text in enumerate((r["label"], r["source"])):
+                if j == 1:
+                    text = {"Navigator":"รายชื่อใน MT5", "ใช้งานอยู่":"●  บัญชีปัจจุบัน"}.get(text,text)
                 cell = QTableWidgetItem(text)
                 if r["source"] == "ใช้งานอยู่":
                     font = cell.font()
@@ -137,5 +147,7 @@ class AccountTable(QWidget):
         elif self.include.isChecked():
             message = "ประวัติอาจมีบัญชีที่ลบแล้ว หากไม่มีรหัสที่บันทึกไว้ให้ล็อกอินใน MT5 เอง"
         else:
-            message = "เลือกบัญชีแล้วกดสลับ • หากไม่มีรหัสที่บันทึกไว้ให้ล็อกอินใน MT5 เอง"
-        self.hint.setText(self.data.get("checked", "") + "  " + message)
+            message = "เลือกบัญชีที่ต้องการ แล้วกดสลับบัญชี"
+        self.hint.setText("" if message == s.get("issue") else message)
+        self.hint.setVisible(bool(self.hint.text()))
+        self.hint.setToolTip("ตรวจเมื่อ " + self.data.get("checked",""))

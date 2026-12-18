@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 
-from mac_accounts import Picker, AccountError, UNKNOWN
+from mac_accounts import Picker, AccountError, UNKNOWN, VERIFY, verify_active
 import bot_status
 from activity import reason_text
 import mac_service as setup
@@ -64,7 +64,7 @@ class Bridge:
         self.last_poll = time.time()
         self.clock = None
         self.failure = ""
-        self.test_id = self.test_identity = ""
+        self.saved_probe = self.test_id = self.test_identity = ""
         self.demo = None
         self.tunnel = None
         self.since = 0
@@ -123,16 +123,23 @@ class Bridge:
                              or not 0 <= time.time() - self.since <= 1800):
             self.test_id = ""
         test = receipt(DB, self.test_id, self.since) if self.serving and not self.worker else ""
-        h = setup.History(STATE, identity)
-        if test and h.times.get("test", 0) < int(self.since):
-            h.save(("test",))
+        if test and identity and self.test_id != self.saved_probe and self.tunnel == "ready":
+            proof = setup.test_proof(STATE, identity)
+            if (proof and self.address and not s.terminal.issue and s.health == "record-only"
+                    and URL.read_text(encoding="utf-8") == self.address + receiver.route(STATE)
+                    and proof.save(("test",)) and setup.History(STATE, identity).save(("test",))):
+                self.saved_probe = self.test_id
+        if (not self.test_id or self.saved_probe != self.test_id or self.tunnel != "ready"
+                or s.health != "record-only" or s.terminal.issue):
+            test = ""
         issue = panel_state.system_issue(s, self.clock, self.tunnel).replace("Windows","Mac")
         if self.tunnel == "url-changed":
             issue = "Webhook URL เปลี่ยน • ตรวจ TradingView ก่อนเริ่มใหม่"
         active = bool(self.worker and self.worker.is_alive())
         mode = s.mode
         stale = self.picker.invalidate(s.terminal.identity)
-        return dict(mode=mode, stop_set=s.stop_set, stale_list=stale, active=active, account=s.terminal.account, issue=s.terminal.issue,
+        return dict(mode=mode, connected=bool(self.serving and self.address and self.tunnel == "ready"
+                    and s.health in ("record-only", "demo", "live")), needs_verification=s.terminal.issue == VERIFY, stop_set=s.stop_set, stale_list=stale, active=active, account=s.terminal.account, issue=s.terminal.issue,
                     management_review=s.details.get("management_review"),
                     real=s.terminal.real, identity=s.terminal.identity, health=s.health,
                     bound=s.rows["บัญชีที่ตั้งไว้"][0] == 1, configured=s.configured, clock=self.clock,
@@ -217,7 +224,7 @@ class Bridge:
                 return
             raise ValueError("ตรวจ Trade และ History แล้วปิดตัวรับทดสอบก่อน")
         if action == "diagnose" and not self.worker:
-            valid = bool(self.test_id and self.test_identity == msg["identity"]
+            valid = bool(self.test_id and self.test_id == self.saved_probe and self.test_identity == msg["identity"]
                          and 0 <= time.time() - self.since <= 1800 and receipt(DB, self.test_id, self.since))
             return setup.diagnose(STATE, msg["identity"], msg["native"], valid)
         if action == "skip_demo" and not self.worker:
@@ -253,6 +260,12 @@ class Bridge:
             except Exception:
                 raise AccountError(UNKNOWN if action == "switch_account" else
                                    "อ่านบัญชีไม่ได้ ตรวจ MT5 และการผูกเดโม แล้วกดรีเฟรช") from None
+        if action == "verify_active" and not self.serving and not self.worker and not self.challenge:
+            self.check_required = True
+            identity = verify_active(STATE)
+            allowed = check_account(identity)
+            self.check_required = False
+            return dict(identity=identity, allowed=allowed)
         if action == "account" and not self.serving and not self.worker:
             self.check_required = True
             result = check_account(msg["identity"])
@@ -269,7 +282,9 @@ class Bridge:
                     raise ValueError("เปิด MT5 เพียงตัวเดียวและล็อกอินเดโมครั้งแรก")
                 if not first_run.needs_setup(STATE.parent):
                     raise ValueError("ผูกเดโมแล้ว ให้กดตรวจสอบบัญชี MT5")
+                from mac_accounts import confirm_first_demo
                 target = first_run.inspect_demo_account(next(iter(windows)))
+                confirm_first_demo(target, windows[target.terminal])
                 screen = bot_status.mt5_status(target, target.identity)
                 if screen.issue or screen.real or screen.identity != target.identity:
                     raise ValueError(screen.issue or "ตรวจบัญชีเดโมอีกครั้ง")
@@ -282,9 +297,17 @@ class Bridge:
             self.receive()
         elif action == "link":
             save = msg.get("save") is True
+            if save and (not msg.get("identity") or
+                         msg["identity"] != bot_status.inspect_state(STATE).terminal.identity):
+                raise ValueError("บัญชีเปลี่ยน กรุณาเริ่มทดสอบใหม่")
             self.link(msg["public"], save)
             if save:
-                self.test_identity = bot_status.inspect_state(STATE).terminal.identity
+                terminal = bot_status.inspect_state(STATE).terminal
+                proof = setup.test_proof(STATE, terminal.identity)
+                if terminal.identity != msg["identity"] or terminal.issue or not proof or not proof.save(clear=("test",)):
+                    raise ValueError("ตรวจบัญชีและสิทธิ์บันทึกผล TEST แล้วลองอีกครั้ง")
+                self.test_identity = terminal.identity
+                self.saved_probe = ""
                 self.since = time.time()
                 self.test_id = f"tv-test-{secrets.randbits(96):029d}"
                 return self.test_id

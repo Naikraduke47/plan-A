@@ -1,4 +1,5 @@
 import hashlib
+import sys
 import io
 from pathlib import Path
 import tempfile
@@ -19,6 +20,41 @@ def release(arch="universal", version="99.0.1", body=b"test payload"):
 
 
 class ReleaseTest(unittest.TestCase):
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS zsh")
+    def test_interactive_retry_and_automation_exit_code(self):
+        import os
+        import pty
+        import shutil
+        import subprocess
+        with tempfile.TemporaryDirectory(prefix="ทดสอบ Mac ") as temp:
+            root = Path(temp)
+            script = root / "ติดตั้ง Mac.command"
+            shutil.copyfile(Path(__file__).resolve().parents[1] / script.name, script)
+            (root / "macos").mkdir()
+            (root / "macos/install.py").write_text(
+                "from pathlib import Path\nlog = Path('attempts')\n"
+                "with log.open('a') as f: f.write('x')\n"
+                "raise SystemExit(21 if log.read_text() == 'x' else 0)\n")
+            env = dict(os.environ, PATH=str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"])
+            for flags, code, attempts in [((), 0, "xx"), (("--bundle",), 21, "x"), (("--install-only",), 21, "x")]:
+                (root / "attempts").write_text("")
+                master, slave = pty.openpty()
+                try:
+                    with subprocess.Popen(["/bin/zsh", str(script), *flags], env=env, stdin=slave,
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                        os.write(master, b"\n")
+                        try:
+                            out, err = child.communicate(timeout=10)
+                        finally:
+                            if child.poll() is None:
+                                child.kill()
+                        self.assertEqual(child.returncode, code, (out, err))
+                        self.assertEqual((root / "attempts").read_text(), attempts)
+                finally:
+                    os.close(master)
+                    os.close(slave)
+
     def test_mac_arch_and_fallback(self):
         data = release()
         data["assets"].extend(release("arm64")["assets"])
@@ -104,6 +140,24 @@ class InstallTest(unittest.TestCase):
                     self.assertEqual(data.read_text(), "unchanged")
             self.assertEqual(sorted(f.read_text() for f in home.glob("versions/*/VERSION")), ["new", "old"])
 
+    def test_missing_dependencies_can_resume_without_partial_deploy(self):
+        from contextlib import redirect_stdout
+        import sys
+        with tempfile.TemporaryDirectory() as tmp, patch.object(install,"supported",return_value=True), \
+                patch.object(install,"APP",Path(tmp)/"MT5.app"), patch.object(install,"PREFIX",Path(tmp)), \
+                patch.object(install,"WINE",Path(tmp)/"wine"), patch.object(install.subprocess,"run"), \
+                patch.object(install,"maintenance"), patch.object(install,"wine_env"), \
+                patch.object(install,"deploy",return_value=(Path(tmp),Path("python"))) as deploy, \
+                patch.object(sys,"argv",["install.py","--install-only"]), redirect_stdout(io.StringIO()):
+            self.assertEqual(install.main(),21)
+            install.APP.mkdir()
+            self.assertEqual(install.main(),22)
+            deploy.assert_not_called()
+            install.WINE.touch()
+            (install.PREFIX/"system.reg").touch()
+            self.assertEqual(install.main(),0)
+            deploy.assert_called_once_with(install.ROOT)
+
     def test_panel_lock_and_foreign_app(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "panel.lock"
@@ -126,6 +180,15 @@ class DistributionTest(unittest.TestCase):
         self.setup=self.enterContext(patch.object(install,"setup"))
         self.src=self.root/"ต้นฉบับ ZIP"
         distribution.copy_payload(install.ROOT,self.src)
+
+    def test_build_id_distinguishes_content_from_commit(self):
+        build = self.d.build_id(self.src)
+        self.assertEqual(self.d.revision(self.src), "source")
+        (self.src / "macos/REVISION").write_text("ab" * 20)
+        self.assertEqual(self.d.revision(self.src), "ab" * 6)
+        self.assertEqual(self.d.build_id(self.src), build)
+        (self.src / "macos/readiness.py").write_text("# different")
+        self.assertNotEqual(self.d.build_id(self.src), build)
 
     def test_thai_launchers_in_zip_and_dmg_payload(self):
         from build_installer import build_zip

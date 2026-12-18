@@ -13,8 +13,9 @@ import win32con
 import win32gui
 
 import planb
+import mt5_labels as labels
 from demo_target import local_target
-from mt5_screen import FIELD_IDS, OrderForm, Desktop, dec, ensure, mt5
+from mt5_screen import checked_button, FIELD_IDS, OrderForm, Desktop, dec, ensure, mt5
 from planb_demo_check import BAR_SECONDS, expiry_utc, pending_request
 from signals import Signal, check_signal_time, number
 
@@ -55,21 +56,23 @@ class StopForm(OrderForm):
     def setup_stop(self, signal, expiration):
         dlg = Desktop(backend="uia").window(handle=self.dialog)
         self.guard()
-        dlg.child_window(auto_id="11118", title="Stop Order", control_type="Button").wrapper_object().invoke()
+        tab, _ = checked_button(dlg, self.dialog, 11118)
+        tab.invoke()
         self.original = {}
         self.controls = self.stop_fields()
         self.original = {k: self.controls[k].get_value() for k in ("lots", "sl", "tp", "tag", "entry")}
         self.limit_price = dlg.child_window(auto_id="10342", control_type="Edit").wrapper_object()
         self.expiration_box = ComboBoxWrapper(dlg.child_window(auto_id="10360", control_type="ComboBox").wrapper_object().handle)
-        ensure("Specified" in self.expiration_box.item_texts(), "broker does not offer specified expiration")
-        self.expiration_box.select("Specified")
+        self.expiration_label = labels.expiration(self.expiration_box.item_texts())
+        self.expiration_box.select(self.expiration_label)
         self.date_field = dlg.child_window(auto_id="10363", class_name="MQDateTimeCtrlEx").wrapper_object()
         self.change_expiration(expiration)
         self.write_field("entry", signal.entry)
         self.fill(signal)
-        cid, label = (11135, "Buy") if signal.side == "BUY" else (11134, "Sell")
-        self.submit = dlg.child_window(auto_id=str(cid), title=label, control_type="Button").wrapper_object().handle
-        self.submit_id, self.label = cid, label
+        ensure(signal.side in ("BUY", "SELL"), "unexpected stop side")
+        self.submit_id = 11135 if signal.side == "BUY" else 11134
+        button, self.label = checked_button(dlg, self.dialog, self.submit_id)
+        self.submit = button.handle
         # Commit the final edit, then verify the independently rendered order parameters.
         self.focus(self.controls["entry"].handle)
 
@@ -116,7 +119,7 @@ class StopForm(OrderForm):
         ensure(all(f.handle == self.controls[k].handle for k, f in current.items()), "pending tab changed")
         ensure(self.controls["entry"].is_enabled() and self.controls["entry"].is_visible()
                and not self.limit_price.is_enabled(), "unexpected pending order type")
-        ensure(self.expiration_box.selected_text() == "Specified" and self.date_field.is_enabled()
+        ensure(self.expiration_box.selected_text() == self.expiration_label and self.date_field.is_enabled()
                and self.date_field.window_text() == datetime.fromtimestamp(expiration, timezone.utc).strftime("%d.%m.%y %H:%M"),
                "pending expiration readback differs")
         for key in ("entry", "lots", "sl", "tp"):

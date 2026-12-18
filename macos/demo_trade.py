@@ -5,6 +5,7 @@ import time
 import win32gui as gui
 import win32con as wc
 
+import mt5_labels as ui
 from demo_target import local_target
 from mt5_screen import OrderForm, dec, ensure, mt5, owner_pid
 from wine_controls import read_text, send
@@ -18,7 +19,7 @@ def visible(parent, kind):
 
 def trade_list(form):
     lists = [h for h in visible(form.main, "SysListView32") if gui.GetDlgCtrlID(h) == 10328
-             and gui.GetWindowText(gui.GetParent(h)) == "Toolbox" and owner_pid(h) == form.pid]
+             and gui.GetWindowText(gui.GetParent(h)) in ui.TOOLBOX and owner_pid(h) == form.pid]
     ensure(len(lists) == 1, "เปิดแท็บ Trade ใน Toolbox ของ MT5")
     table = lists[0]
     tabs = visible(gui.GetParent(table), "SysTabControl32")
@@ -90,8 +91,7 @@ def open_row(broker, ticket, pending, check):
 
 
 def matches_close(caption, ticket, side, lots):
-    pattern = rf"Close\s+#{ticket}\s+{side}\s+{re.escape(format(dec(lots), '.2f'))}\s+GOLD\b.*\bby Market"
-    return bool(re.fullmatch(pattern, caption.replace("&", "").strip(), re.I))
+    return ui.close_caption(caption, ticket, side, format(dec(lots), ".2f"))
 
 
 def close_demo(broker, signal, position, interrupted):
@@ -149,7 +149,7 @@ def dismiss_done(broker, ticket, closing_order):
     ensure(len(form.dialogs()) == 1, "review MT5 dialogs")
     dlg, = form.dialogs()
     title = gui.GetWindowText(dlg)
-    ensure(re.match(rf"^(Position|Order): #{ticket}\b", title) and "GOLD" in title,
+    ensure(re.match(rf"^(?:Position|สถานะ|สถานะซื้อขาย|{'|'.join(ui.ORDER)}): #{ticket}\b", title) and "GOLD" in title,
            "wrong demo receipt")
     ensure(mt5.positions_get() == mt5.orders_get() == (), "demo not flat after close")
     form.dialog = dlg
@@ -166,7 +166,7 @@ def dismiss_cancel(broker, ticket):
     ensure(len(form.dialogs()) == 1, "review MT5 dialogs")
     dlg, = form.dialogs()
     title = gui.GetWindowText(dlg)
-    ensure(re.match(rf"^Order: #{ticket} (?:buy|sell) stop [0-9.]+ GOLD at ", title)
+    ensure(re.match(rf"^(?:{'|'.join(ui.ORDER)}): #{ticket} (?:buy|sell) stop [0-9.]+ GOLD (?:at|ที่) ", title)
            and gui.GetWindow(dlg, wc.GW_OWNER) == form.main, "unexpected pending receipt")
     history = mt5.history_orders_get(ticket=ticket)
     ensure(history and len(history) == 1 and history[0].ticket == ticket
@@ -176,8 +176,10 @@ def dismiss_cancel(broker, ticket):
     while gui.IsWindow(dlg) and gui.IsWindowVisible(dlg):
         labels = [read_text(h).strip().splitlines() for h in visible(dlg, "Static") if gui.GetDlgCtrlID(h) == 10377]
         buttons = [h for h in visible(dlg, "Button") if gui.GetDlgCtrlID(h) == 10373
-                   and read_text(h).replace("&", "") == "OK" and gui.IsWindowEnabled(h)]
-        if len(labels) == len(buttons) == 1 and labels[0] and labels[0][0] == "cancel " + title[7:] and labels[0][-1] == "Done":
+                   and read_text(h).replace("&", "") in ui.OK and gui.IsWindowEnabled(h)]
+        suffix = title.split(": ", 1)[1]
+        if (len(labels) == len(buttons) == 1 and labels[0] and labels[0][-1] in ui.DONE
+                and labels[0][0] in ("cancel " + suffix, "ยกเลิก " + suffix)):
             ensure(form.correct_title(form.main) and form.dialogs() == [dlg] and owner_pid(dlg) == form.pid
                    and gui.GetWindowText(dlg) == title, "changed cancellation receipt")
             send(buttons[0], wc.BM_CLICK)

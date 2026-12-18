@@ -3,11 +3,13 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime
 import json
+import os
 import re
 import sqlite3
 from urllib.request import build_opener, ProxyHandler
 
 from activity import read_events
+import mt5_labels as labels
 from demo_target import DemoTarget, read_target, read_trade_target
 from first_run import needs_setup
 from receiver import STATE, PORT
@@ -115,22 +117,38 @@ def mt5_status(target, session_key=None):
     try:
         hwnd = terminal_windows().get(target.terminal)
         if not hwnd:
+            if os.environ.get("NONG_ZUUS_MAC") == "1":
+                from mac_accounts import verified_title
+                verified_title(target.terminal, None, "")
             return TerminalStatus("เปิด MT5 ตัวที่ใช้ติดตั้ง แล้วเข้าสู่ระบบ")
         title = win32gui.GetWindowText(hwnd)
+        if os.environ.get("NONG_ZUUS_MAC") == "1":
+            from mac_accounts import VERIFY, title_key, verified_title
+            current = verified_title(target.terminal, hwnd, title)
+            if title_key(title):
+                if not current:
+                    return TerminalStatus(VERIFY)
+                issue = ""
+                if session_key and current.identity != session_key:
+                    issue = "บัญชีเปลี่ยน กดหยุดทำงานก่อนเริ่มใหม่"
+                elif " - [GOLD," not in title:
+                    issue = "เปิดกราฟ GOLD ใน MT5"
+                return TerminalStatus(issue, account_label(current.login, current.account_type),
+                                      current.account_type == "real", current.identity)
     except (OSError, win32gui.error):
         return TerminalStatus("อ่านหน้าต่าง MT5 ไม่ได้ กรุณาตรวจ MT5")
-    match = re.match(r"^([0-9]+) - ([^:]+): (Demo|Real) Account - ", title)
+    match = labels.ACCOUNT.match(title)
     if not match:
-        return TerminalStatus("ตรวจบัญชีใน MT5 และเลือกภาษาอังกฤษ")
+        return TerminalStatus("ตรวจบัญชีและเซิร์ฟเวอร์ใน MT5 แล้วเปิดกราฟ GOLD")
     login, server, kind = match.groups()
-    kind = kind.lower()
+    kind = labels.KINDS[kind]
     identity = DemoTarget(int(login), target.terminal, server, kind).identity
     issue = ""
     if server != target.server:
         issue = "กรุณาสลับเป็น CastleMarket-Server ใน MT5"
     elif session_key and identity != session_key:
         issue = "บัญชีเปลี่ยน กดหยุดทำงานก่อนเริ่มใหม่"
-    elif not title[match.end():].startswith("Hedge - ") or " - [GOLD," not in title:
+    elif not labels.hedge(title[match.end():]) or " - [GOLD," not in title:
         issue = "ใช้บัญชี Hedging และเปิดกราฟ GOLD"
     return TerminalStatus(issue, account_label(login, kind), kind == "real", identity)
 

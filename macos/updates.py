@@ -12,9 +12,9 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 
-from runtime import CORE
+from runtime import ROOT
 
-VERSION = (CORE / "VERSION").read_text(encoding="ascii").strip()
+VERSION = (ROOT / "macos" / "VERSION").read_text(encoding="ascii").strip()
 REPO = "Naikraduke47/plan-A"
 PAGE = f"https://github.com/{REPO}/releases"
 LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"

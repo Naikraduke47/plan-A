@@ -44,6 +44,24 @@ class Accounts(TestCase):
     def tearDown(self):
         self.send.assert_not_called()
 
+    def test_thai_current_account_and_mid_scan_change(self):
+        left = f"{self.old.login} - {SERVER}: บัญชีทดลอง - Hedge - [GOLD,M3]"
+        right = f"{self.new.login} - {SERVER}: บัญชีจริง - Hedge - [GOLD,M3]"
+        with patch("win32gui.GetWindowText") as title, \
+                patch.object(picker, "navigator_logins", return_value=[self.old.login, self.new.login]), \
+                patch.object(picker, "history_logins", return_value=[]):
+            for text, account in [(left,self.old), (right,self.new)]:
+                title.return_value = text
+                result = picker.discover(self.state)
+                self.assertEqual(result.identity, account.identity)
+                self.assertEqual(result.rows[0].kind, account.account_type)
+                self.assertNotIn(str(account.login), result.rows[0].label)
+            title.side_effect = [left,right]
+            with self.assertRaises(picker.AccountError):
+                picker.discover(self.state)
+        self.init.assert_not_called()
+        self.login.assert_not_called()
+
     def test_only_matching_terminal_and_server_deduped_and_masked(self):
         self.enterContext(patch.dict(os.environ, APPDATA=str(self.root)))
         for key, path, server, login in [
