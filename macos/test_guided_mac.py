@@ -315,6 +315,35 @@ class Guided(unittest.TestCase):
         b.update_tunnel("unavailable")
         self.assertEqual(b.tunnel, "unavailable")
 
+    def test_native_health_nonce_is_single_use_and_exact(self):
+        def respond(msg):
+            self.assertEqual(msg["action"], "record_health")
+            health.answer(dict(nonce="old", ok=True))
+            health.answer(dict(nonce=msg["nonce"], ok=False))
+            health.answer(dict(nonce=msg["nonce"], ok=True))
+        health = bridge.PanelHealth(respond)
+        self.assertFalse(health.check())
+        self.assertFalse(health.pending)
+        health.emit = lambda msg: health.answer(dict(nonce=msg["nonce"], ok=True))
+        self.assertTrue(health.check())
+
+    def test_native_route_must_match_before_and_after(self):
+        b = object.__new__(bridge.Bridge)
+        b.panel_health = Mock()
+        b.closed = bridge.threading.Event()
+        b.address = "https://example.invalid"
+        with patch("bridge.receiver.receiver_public_url",return_value=b.address) as url, \
+                patch("bridge.receiver.saved_route_status", return_value="ready") as route:
+            self.assertEqual(b.recording_health(), "ready")
+            route.side_effect = ["ready","url-changed"]
+            self.assertEqual(b.recording_health(),"url-changed")
+            route.side_effect = None
+            b.panel_health.check.return_value = False
+            self.assertEqual(b.recording_health(),"unavailable")
+            url.return_value = "https://changed.invalid"
+            self.assertEqual(b.recording_health(),"url-changed")
+            self.assertEqual(b.panel_health.check.call_count, 3)
+
     def test_signal_requires_fresh_https_and_stop_after_transient_fault(self):
         b = object.__new__(bridge.Bridge)
         b.tunnel = "retrying"

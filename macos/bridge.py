@@ -1,5 +1,6 @@
 """Private stdin/stdout bridge. Only the shared TradingView WSGI app listens on TCP."""
 from contextlib import closing
+import queue
 import sqlite3
 import json
 import os
@@ -56,8 +57,38 @@ def receipt(path, test_id, since):
         return time.strftime("%H:%M:%S", time.localtime(row[0])) if row else ""
 
 
+class PanelHealth:
+    """Match one new native HTTPS result per request over the private panel pipes."""
+
+    def __init__(self, emit):
+        self.emit = emit
+        self.lock = threading.Lock()
+        self.pending = {}
+
+    def answer(self, msg):
+        with self.lock:
+            result = self.pending.pop(msg.get("nonce"), None)
+        if result is not None:
+            result.put(msg.get("ok") is True)
+
+    def check(self):
+        nonce = secrets.token_hex(16)
+        result = queue.Queue()
+        with self.lock:
+            self.pending[nonce] = result
+        try:
+            self.emit(dict(action="record_health", nonce=nonce))
+            return result.get(timeout=7)
+        except (queue.Empty, OSError):
+            return False
+        finally:
+            with self.lock:
+                self.pending.pop(nonce, None)
+
+
 class Bridge:
-    def __init__(self):
+    def __init__(self, health=None):
+        self.panel_health = health
         self.serving = self.worker = self.server = None
         self.channels = {}
         self.challenge = self.approval = self.address = ""
@@ -97,6 +128,27 @@ class Bridge:
         if demo and result not in ("ready", "retrying"):
             demo.command(demo.key, demo.identity, "cancel_demo")
 
+    def recording_health(self, timeout=8):
+        # Use the same native TLS stack as startup. Wine still verifies the
+        # local receiver, the pinned ngrok address and the saved private route.
+        native = getattr(self, "panel_health", None)
+        if native is None:
+            return receiver.check_tunnel(STATE, timeout=timeout)
+        try:
+            address = self.address
+            if not address or receiver.receiver_public_url() != address:
+                return "url-changed"
+            match = receiver.saved_route_status(STATE, address)
+            if match != "ready":
+                return match
+            if self.closed.is_set() or not native.check() or self.closed.is_set():
+                return "unavailable"
+            if self.address != address or receiver.receiver_public_url() != address:
+                return "url-changed"
+            return receiver.saved_route_status(STATE, address)
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+            return "unavailable"
+
     def watch_tunnel(self):
         while not self.closed.wait(4):
             if not self.address or not self.serving:
@@ -109,6 +161,8 @@ class Bridge:
                     result = "mode-changed"
                 elif recording and s.health == "offline":
                     result = "unavailable"
+                elif recording:
+                    result = self.recording_health()
                 else:
                     result = receiver.check_tunnel(STATE, mode=s.health)
             except Exception:
@@ -119,15 +173,16 @@ class Bridge:
         # The watcher may be refreshing while the single inbound BUY is claimed.
         # Obtain a fresh result for this exact endpoint, never retry the order.
         allowed = ("ready", "retrying") if on_signal else ("ready",)
-        for attempt in range(3):
+        attempts = 1 if getattr(self, "panel_health", None) else 3
+        for attempt in range(attempts):
             if self.tunnel not in allowed or not STOP.is_file():
                 return False
-            result = receiver.check_tunnel(STATE, timeout=2)
+            result = self.recording_health(timeout=2)
             if result == "ready":
                 return self.tunnel in allowed and STOP.is_file()
             if result != "unavailable":
                 return False
-            if attempt < 2:
+            if attempt + 1 < attempts:
                 time.sleep(0.2)
         return False
 
@@ -410,10 +465,32 @@ class Bridge:
 
 
 def main():
-    bridge = Bridge()
+    output = threading.Lock()
+    commands = queue.Queue()
+
+    def emit(data):
+        with output:
+            print(json.dumps(data), flush=True, file=sys.__stdout__)
+
+    health = PanelHealth(emit)
+
+    def read_commands():
+        # A synchronous preflight may be waiting for its own health reply.
+        # Dispatch all actual MT5 operations serially on the original thread.
+        try:
+            for line in sys.stdin:
+                msg = json.loads(line)
+                if msg["action"] == "record_health_reply":
+                    health.answer(msg)
+                else:
+                    commands.put(msg)
+        finally:
+            commands.put(None)
+
+    bridge = Bridge(health)
+    threading.Thread(target=read_commands, daemon=True).start()
     try:
-        for line in sys.stdin:
-            msg = json.loads(line)
+        for msg in iter(commands.get, None):
             try:
                 reply = dict(result=bridge.handle(msg))
             except Exception as exc:
@@ -421,7 +498,7 @@ def main():
                 if not re.search("[ก-๙]", error) or re.search(r"https?://|[A-Za-z]:\\|[0-9]{7,}", error):
                     error = "ตรวจบัญชี สถานะ MT5 และการเชื่อมต่อก่อนทำต่อ"
                 reply = dict(error=error)
-            print(json.dumps(dict(action=msg["action"], request=msg.get("request"), **reply)), flush=True, file=sys.__stdout__)
+            emit(dict(action=msg["action"], request=msg.get("request"), **reply))
     finally:
         bridge.close()
 

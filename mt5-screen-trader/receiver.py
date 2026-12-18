@@ -215,6 +215,10 @@ def check_tunnel(state, mode="record-only", *, timeout=8):
         verify_public_health(public_url, mode, timeout=timeout)
     except (OSError, ValueError, RuntimeError, KeyError, TypeError):
         return "unavailable"
+    return saved_route_status(state, public_url)
+
+
+def saved_route_status(state, public_url):
     try:
         saved_url = (state / "webhook-url.txt").read_text(encoding="utf-8")
         key = (state / "route.key").read_text(encoding="ascii")
