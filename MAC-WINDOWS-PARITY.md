@@ -1,5 +1,7 @@
 # งานสำหรับ AI บน Mac • ทำให้ NONG ZUUS ตาม Windows ทั้งระบบ
 
+สำหรับงานฝั่ง Windows หลังตรวจ Mac 2.0.2 ให้ใช้ [รายการส่งต่อ Windows](WINDOWS-NEXT-2.0.2.md) ตารางด้านล่างเป็นแผนงานฝั่ง Mac
+
 **คำสั่งสำหรับเจ้าของเครื่อง** ให้ AI บน Mac เปิด [โครงการ](https://github.com/Naikraduke47/plan-A) แล้วส่งข้อความนี้
 
 > ตรวจ main ล่าสุดของ https://github.com/Naikraduke47/plan-A แล้วทำตาม MAC-WINDOWS-PARITY.md ให้ครบทั้ง 22 ข้อบน Mac แก้โค้ดและทดสอบออฟไลน์ก่อน ขออนุญาตก่อนเชื่อม MT5 หรือทดสอบ TradingView กับเดโมหนึ่งไม้ สรุปผลก่อนอัป GitHub ห้ามใช้เงินจริง
