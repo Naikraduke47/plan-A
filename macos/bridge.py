@@ -18,6 +18,7 @@ from timed_demo import TimedDemo
 import first_run
 import mt5_worker
 import panel_state
+import entry_report
 import receiver
 from receiver import STATE
 from signals import Journal
@@ -250,6 +251,7 @@ class Bridge:
                     real=s.terminal.real, identity=s.terminal.identity, health=s.health,
                     bound=s.rows["บัญชีที่ตั้งไว้"][0] == 1, configured=s.configured, clock=self.clock,
                     counts=panel_state.counts(s), last=panel_state.last_order(s),
+                    same_order=bool(s.entry and s.order and s.entry.key == s.order.key),
                     entry=panel_state.latest_entry(s), system_issue=issue,
                     entry_prices=s.entry.prices if s.entry and (not active or s.entry.session == s.session) else "",
                     progress=dict(setup.progress(STATE, identity), previous=self.previous_probe), demo=self.demo.view() if self.demo else None,
@@ -322,6 +324,11 @@ class Bridge:
         action = msg["action"]
         if action == "status":
             return self.status()
+        if action == "report":
+            snapshot = bot_status.inspect_state(STATE)
+            if not msg.get("identity") or msg["identity"] != snapshot.terminal.identity or snapshot.terminal.issue:
+                return None
+            return entry_report.view(DB, snapshot, msg["period"], msg["offset"])
         if self.demo:
             if action in ("close_demo","cancel_demo"):
                 self.demo.command(msg.get("key"), msg.get("identity"), action)

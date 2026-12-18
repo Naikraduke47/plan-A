@@ -37,6 +37,8 @@ class WindowsSmoke(unittest.TestCase):
         root.attributes("-alpha",0)
         panel = object.__new__(ui.Panel)
         panel.root = root
+        panel.pool = self.enterContext(ThreadPoolExecutor(1))
+        self.enterContext(patch.object(ui, "STATE", self.base))
         panel.tasks = {}
         panel.notice = ""
         panel.clock, panel.tunnel = (1,""), "ready"
@@ -62,7 +64,15 @@ class WindowsSmoke(unittest.TestCase):
                              root.winfo_screenheight()-48)
         panel.history()
         panel.details.withdraw()
-        root.update_idletasks()
+        def children(widget):
+            for child in widget.winfo_children():
+                yield child
+                yield from children(child)
+        controls = {c.cget("text"): c for c in children(panel.details) if isinstance(c, tk.Button)}
+        for name in ("รายสัปดาห์", "ก่อนหน้า", "ถัดไป", "รีเฟรช", "รายวัน", "ประวัติล่าสุด"):
+            controls[name].invoke()
+            root.update()
+        self.assertEqual(panel.action, "Stop")
         panel.details.destroy()
         filled = replace(event,status="filled",points="เสียเปรียบ 200/200 จุด",
                          prices="Entry 3000 • Ask 3002.00 • สเปรด 5 จุด")

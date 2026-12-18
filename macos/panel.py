@@ -14,7 +14,7 @@ from PySide6.QtCore import Qt, QProcess, QProcessEnvironment, QTimer, Signal
 from PySide6.QtGui import QDesktopServices, QIcon
 from distribution import ICON, build_id, revision
 from PySide6.QtCore import QUrl
-from PySide6.QtWidgets import (QApplication, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QDialog, QPlainTextEdit, QTabBar, QApplication, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
                                QMessageBox, QCheckBox, QScrollArea, QTabWidget, QPushButton, QVBoxLayout, QWidget)
 from runtime import ENV, ROOT, command, wine_env
 import tunnel
@@ -56,6 +56,98 @@ class Notice(QLabel):
 
     def clear(self):
         self.setText("")
+
+
+class ReportDialog(QDialog):
+    """Non-modal so the main Stop button stays available."""
+    def __init__(self, panel):
+        super().__init__(panel)
+        self.panel = panel
+        self.identity = panel.state["identity"]
+        self.offset = 0
+        self.setWindowTitle("ประวัติและสรุปสัญญาณ")
+        self.resize(560, min(590, self.screen().availableGeometry().height() - 55))
+        box = QVBoxLayout(self)
+        box.setContentsMargins(18, 16, 18, 14)
+        box.setSpacing(10)
+        box.addWidget(label(panel.state["account"] + "   ·   GOLD", "font-weight:700;"))
+        self.tabs = QTabBar()
+        self.tabs.setExpanding(True)
+        for name in ("รายวัน", "รายสัปดาห์", "ประวัติล่าสุด"):
+            self.tabs.addTab(name)
+        box.addWidget(self.tabs)
+        self.nav = QWidget()
+        row = QHBoxLayout(self.nav)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.prev, self.next = QPushButton("ก่อนหน้า"), QPushButton("ถัดไป")
+        self.period = label("", "font-weight:600;")
+        self.period.setAlignment(Qt.AlignCenter)
+        row.addWidget(self.prev)
+        row.addWidget(self.period, 1)
+        row.addWidget(self.next)
+        box.addWidget(self.nav)
+        self.totals = label("", "background:#e1f3ef; color:#095e51; font-weight:600; padding:10px; border-radius:8px;")
+        box.addWidget(self.totals)
+        self.body = QPlainTextEdit()
+        self.body.setReadOnly(True)
+        self.body.setStyleSheet("background:white; padding:8px; border:1px solid #d5e2e7; border-radius:8px;")
+        box.addWidget(self.body, 1)
+        actions = QHBoxLayout()
+        for name, callback in (("คัดลอกข้อความขอความช่วยเหลือ", self.copy_help),
+                               ("รีเฟรช", self.refresh), ("ปิด", self.close)):
+            btn = QPushButton(name)
+            btn.clicked.connect(callback)
+            actions.addWidget(btn)
+        box.addLayout(actions)
+        self.prev.clicked.connect(lambda: self.move(1))
+        self.next.clicked.connect(lambda: self.move(-1))
+        self.tabs.currentChanged.connect(self.reset)
+
+    def reset(self):
+        self.offset = 0
+        self.refresh()
+
+    def move(self, delta):
+        self.offset = max(0, min(5200, self.offset + delta))
+        self.refresh()
+
+    def copy_help(self):
+        p = self.panel
+        if p.state.get("identity") == self.identity:
+            QApplication.clipboard().setText(f"Mac {updates.VERSION} ({p.build})\n" + p.state["help"])
+
+    def refresh(self):
+        p = self.panel
+        s = p.state
+        p.report_serial += 1
+        idx = self.tabs.currentIndex()
+        self.nav.setVisible(idx != 2)
+        self.totals.setVisible(idx != 2)
+        if idx == 2:
+            history = [s.get("entry"), s.get("entry_prices"), s.get("system_issue")]
+            if s.get("last") and not s.get("same_order"):
+                history.append("ไม้สำเร็จล่าสุด • " + s["last"])
+            self.body.setPlainText("\n".join(filter(None, history)) + "\n\n" + "\n\n".join(s["events"]))
+            return
+        self.period.setText("กำลังอ่านประวัติ…")
+        self.totals.setText("")
+        self.body.clear()
+        self.next.setEnabled(self.offset > 0)
+        self.prev.setEnabled(self.offset < 5200)
+        if not self.identity or self.identity != s.get("identity") or s.get("issue"):
+            self.period.setText("ตรวจสอบบัญชี MT5 ก่อนดูสรุป")
+            return
+        p.send("report", identity=self.identity, period=("day","week")[idx],
+               offset=self.offset, request=p.report_serial)
+
+    def display(self, msg):
+        if (self.panel.report_serial != msg.get("request") or self.tabs.currentIndex() == 2
+                or self.identity != self.panel.state.get("identity")):
+            return
+        report = msg.get("result") or {}
+        self.period.setText(report.get("title", "อ่านสรุปไม่ได้"))
+        self.totals.setText(report.get("totals", "ตรวจบัญชีและกดรีเฟรชอีกครั้ง"))
+        self.body.setPlainText(report.get("body", ""))
 
 
 class Panel(QWidget):
@@ -139,6 +231,18 @@ class Panel(QWidget):
         self.results = label("", "font-size:13px; color:#254b59;")
         layout.addWidget(self.note)
         layout.addWidget(self.results)
+        self.latest = QWidget()
+        self.latest.setObjectName("latest")
+        card = QVBoxLayout(self.latest)
+        card.setContentsMargins(13, 9, 13, 10)
+        card.setSpacing(3)
+        self.entry_title = label("", "color:#455d68; font-size:13px;")
+        self.entry_message = label()
+        card.addWidget(self.entry_title)
+        card.addWidget(self.entry_message)
+        self.latest.hide()
+        layout.addWidget(self.latest)
+        self.report_serial = 0
         self.info = label("", "color:#4c6471; font-size:13px;")
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
@@ -265,7 +369,7 @@ class Panel(QWidget):
         self.session_row.setSpacing(8)
         for name, caption, callback in (
                 ("inspect_button","ตรวจระบบ", self.wizard.inspect),
-                ("history","ประวัติ",self.show_history),
+                ("history","ประวัติ / สรุป",self.show_history),
                 ("guide","คู่มือ",lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(ROOT / "macos/README.md")))),
                 ("start","เริ่มทำงาน",lambda:self.begin_session(True)),
                 ("stop","หยุดทำงาน",self.request_stop)):
@@ -278,7 +382,7 @@ class Panel(QWidget):
                 btn.setMinimumSize(139,39)
             self.session_row.addWidget(btn)
             setattr(self,name,btn)
-        self.history.setToolTip("ดูประวัติและคัดลอกข้อความขอความช่วยเหลือ")
+        self.history.setToolTip("สรุปรายวัน รายสัปดาห์ ประวัติ และขอความช่วยเหลือ")
         layout.addLayout(self.session_row)
         warning = label("หยุดบอทแล้ว ออเดอร์เดิมและคำสั่งรอราคายังมีผล   •   ตรวจใน MT5 ที่แท็บ Trade",
                         "font-size:12px; color:#536779;")
@@ -434,6 +538,10 @@ class Panel(QWidget):
             if self.phase == "stopping":
                 continue
             action = msg["action"]
+            if action == "report":
+                if self.history_dialog:
+                    self.history_dialog.display(msg)
+                continue
             if action == "record_health":
                 self.check_health(msg["nonce"])
                 continue
@@ -583,7 +691,11 @@ class Panel(QWidget):
         self.picker.controls()
         self.mt5.setEnabled(idle)
         self.guide.setEnabled(True)
-        self.history.setEnabled(bool(s))
+        self.history.setEnabled(bool(s) and self.phase not in ("stopping","error","switching"))
+        if self.history_dialog and (not self.history.isEnabled() or self.history_dialog.identity != s.get("identity")
+                                    or (s.get("issue") and self.history_dialog.identity)):
+            self.history_dialog.reject()
+        self.render_latest(s if self.phase not in ("switching","error","arming","linking") else {})
         self.token.setEnabled(idle)
         self.bind.setEnabled(bool(idle))
         self.bind.setText("ตรวจสอบบัญชี MT5" if s.get("bound") else "ผูกเดโม")
@@ -691,14 +803,12 @@ class Panel(QWidget):
         self.resolve.setVisible(bool(action))
         self.alert.setVisible(bool(issue))
         self.note.setVisible(bool(self.note.text() and self.note.text() not in (issue,s.get("issue"),s.get("system_issue"))))
-        entry = s.get("entry","").replace("\n", " • ")
-        order = s["last"].replace("\n"," • ")
         extra = s.get("system_issue")
         if extra in (issue, s.get("issue"), check):
             extra = ""
-        self.results.setText("\n".join(filter(None, [s["counts"], extra,
-            "ผลเข้าไม้ล่าสุด • " + entry if entry and not entry.startswith("ยังไม่มีประวัติ") else "",
-            "ไม้สำเร็จล่าสุด • " + order if order else ""])))
+        # The desktop snapshot can predate the guided demo. Do not show stale zeroes during a trade.
+        counts = "" if demo else s["counts"]
+        self.results.setText("\n".join(filter(None, [counts, extra])))
         self.results.setVisible(bool(self.results.text()))
         if running and s["real"]:
             self.note.setText("บัญชีเงินจริง • ตรวจขนาดล็อตและรายการใน MT5")
@@ -870,20 +980,45 @@ class Panel(QWidget):
             else:
                 self.halt()
 
+    def render_latest(self, s):
+        entry = s.get("entry", "") if s.get("identity") and not s.get("issue") else ""
+        self.latest.setVisible(bool(entry))
+        if not entry:
+            self.entry_title.clear()
+            self.entry_message.clear()
+            return
+        title, *details = entry.splitlines()
+        result = " • ".join(details) if details else title
+        if not details:
+            title = ""
+        if result.startswith(("ไม่เข้าไม้", "ยังยืนยันไม่ได้", "ผลยังไม่ยืนยัน", "อ่านประวัติไม่ได้")):
+            bg, ink = "#fff0e5", "#943e15"
+        elif result.startswith("เข้าไม้แล้ว"):
+            bg, ink = "#dff4eb", "#08644d"
+        else:
+            bg, ink = "#e6eef3", "#345369"
+        self.latest.setStyleSheet(f"QWidget#latest {{background:{bg}; border-radius:10px;}}")
+        self.entry_title.setText("สัญญาณล่าสุดของบอท" + ("    ·    " + title if title else ""))
+        self.entry_message.setText(result)
+        self.entry_message.setStyleSheet(f"color:{ink}; font-weight:600;")
+        self.entry_message.setToolTip(s.get("entry_prices", ""))
+
     def show_history(self):
-        s = self.state
-        dialog = QMessageBox(self)
+        if not self.state:
+            return
+        if self.history_dialog:
+            self.history_dialog.raise_()
+            return
+        dialog = ReportDialog(self)
         self.history_dialog = dialog
-        dialog.setWindowTitle("ประวัติในบัญชีนี้")
-        dialog.setTextFormat(Qt.PlainText)
-        dialog.setText("\n".join(filter(None, [s.get("entry"),s.get("entry_prices"),
-                       s.get("system_issue"), *s["events"][:8]])) or "ยังไม่มีรายการในบัญชีนี้")
-        copy = dialog.addButton("คัดลอกข้อความขอความช่วยเหลือ", QMessageBox.ActionRole)
-        dialog.addButton(QMessageBox.Close)
-        dialog.exec()
-        self.history_dialog = None
-        if dialog.clickedButton() == copy and s["identity"] == self.state.get("identity"):
-            QApplication.clipboard().setText(f"Mac {updates.VERSION} ({self.build})\n" + s["help"])
+        dialog.finished.connect(self.close_history)
+        dialog.show()
+        dialog.refresh()
+
+    def close_history(self):
+        dialog, self.history_dialog = self.history_dialog, None
+        if dialog:
+            dialog.deleteLater()
 
     def problem(self, message):
         self.note.setText(message)

@@ -14,6 +14,11 @@ def reason_text(note):
     for key, text in (
         ("entry reference is required", "Alert ไม่มีราคา Entry จึงเทียบราคาไม่ได้"),
         ("invalid quote", "ราคา MT5 หรือราคา Entry ไม่ถูกต้อง"),
+        ("guided verification stopped", "ตรวจความพร้อมก่อนเปิดฟอร์มไม่ผ่าน"),
+        ("alert differs from the approved", "ราคา ฝั่ง หรือล็อตไม่ตรงกับข้อความที่อนุมัติ"),
+        ("signal predates this round", "สัญญาณมาจากรอบก่อน"),
+        ("sl/tp outside broker rules", "SL/TP ไม่ผ่านเงื่อนไขระยะราคาของโบรกเกอร์"),
+        ("new order control", "ปุ่มเปิดออเดอร์ใน MT5 ไม่พร้อม"),
         ("wrong symbol or side", "ตรวจสัญลักษณ์และฝั่ง BUY/SELL ใน Alert"),
         ("stale management alert", "เวลาสัญญาณไม่ตรงรอบหรือแท่ง M3"),
         ("heartbeat expired", "ขาดการติดต่อกับตัวส่งคำสั่ง"),
@@ -132,12 +137,13 @@ class Event:
     status: str = ""
     points: str = ""
     prices: str = ""
+    outcome: str = ""
 
     def line(self):
         return datetime.fromtimestamp(self.received).strftime("%d/%m %H:%M:%S") + "   " + self.label
 
 
-def read_events(path, account_key, *, orders_only=False, entry_only=False):
+def read_events(path, account_key, *, orders_only=False, entry_only=False, window=None, pending_cursor=None):
     if not account_key or not path.is_file():
         return []
     with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True, timeout=0.3)) as db:
@@ -150,24 +156,40 @@ def read_events(path, account_key, *, orders_only=False, entry_only=False):
                    "(SELECT NULL receipt,NULL account_key,NULL status,NULL note)")
         management = ("management" if "management" in tables else
                       "(SELECT NULL receipt,NULL account_key,NULL status,NULL note)")
+        outcomes = ("entry_outcomes" if "entry_outcomes" in tables else
+                    "(SELECT NULL event_id,NULL account_key,NULL outcome)")
         query = f"""SELECT e.id,e.session,e.received,coalesce(s.payload,r.event_json),
-                   coalesce(s.status,p.status,m.status),coalesce(s.note,p.note,m.note,'')
+                   coalesce(s.status,p.status,m.status),coalesce(s.note,p.note,m.note,''),o.outcome
                    FROM desktop_events e LEFT JOIN signals s ON s.id=e.signal_id
                    LEFT JOIN {receipts} r ON r.id=e.receipt
                    LEFT JOIN {pending} p ON p.receipt=r.id AND p.account_key=e.account_key
                    LEFT JOIN {management} m ON m.receipt=r.id AND m.account_key=e.account_key
+                   LEFT JOIN {outcomes} o ON o.event_id=e.id AND o.account_key=e.account_key
                    WHERE e.account_key=?"""
+        params = (account_key,)
         if orders_only:
             query += " AND (s.status='filled' OR p.status='placed') ORDER BY e.id DESC LIMIT 1"
+        elif pending_cursor is not None:
+            # Rotate through older tickets, one per book refresh, even if a
+            # newer Market order has become the most recent success.
+            cursor, latest = pending_cursor
+            query += """ AND p.status='placed' AND o.event_id IS NULL AND e.id<>?
+                         ORDER BY (e.id<?) DESC, e.id DESC LIMIT 1"""
+            params += (latest, cursor)
+        elif window is not None:
+            query += """ AND e.received>=? AND e.received<?
+                         AND (s.id IS NOT NULL OR json_extract(r.event_json,'$.stage') IN ('SIGNAL','PREP'))
+                         ORDER BY e.received DESC,e.id DESC"""
+            params += window
         elif entry_only:
             # Management and chart notifications must not displace the last entry attempt.
             query += """ AND (s.id IS NOT NULL OR json_extract(r.event_json,'$.stage') IN ('SIGNAL','PREP'))
                          ORDER BY e.id DESC LIMIT 1"""
         else:
             query += " ORDER BY e.id DESC LIMIT 25"
-        rows = db.execute(query, (account_key,)).fetchall()
+        rows = db.execute(query, params).fetchall()
     events = []
-    for key, session, received, payload, status, note in rows:
+    for key, session, received, payload, status, note, outcome in rows:
         data = json.loads(payload or "{}")
         stage = data.get("stage", "SIGNAL")
         side = data.get("side")
@@ -199,7 +221,7 @@ def read_events(path, account_key, *, orders_only=False, entry_only=False):
             if match:
                 ticket, position = map(int, match.groups())
         events.append(Event(key, session, received, label, result, ticket, position,
-                            stage, status or "", points, prices))
+                            stage, status or "", points, prices, outcome or ""))
     return events
 
 
@@ -218,6 +240,11 @@ def reconcile(api, event, positions, pending):
         if order.ticket != event.ticket or order.symbol != "GOLD":
             return "unverified"
         if order.state != api.ORDER_STATE_FILLED:
+            if (order.state in (api.ORDER_STATE_EXPIRED, api.ORDER_STATE_CANCELED)
+                    and getattr(order,"volume_current",None) is not None
+                    and getattr(order,"volume_initial",None) is not None
+                    and order.volume_current < order.volume_initial):
+                return "partial"
             return {api.ORDER_STATE_EXPIRED: "expired", api.ORDER_STATE_CANCELED: "canceled",
                     api.ORDER_STATE_REJECTED: "failed", api.ORDER_STATE_PARTIAL: "partial"}.get(
                         order.state, "unverified")
@@ -232,6 +259,37 @@ def reconcile(api, event, positions, pending):
     entered = sum(Decimal(str(d.volume)) for d in deals if d.entry == api.DEAL_ENTRY_IN)
     exited = sum(Decimal(str(d.volume)) for d in deals if d.entry in (api.DEAL_ENTRY_OUT, api.DEAL_ENTRY_OUT_BY))
     return "closed" if entered and entered == exited else "unverified"
+
+
+def remember_pending(path, account, event, state):
+    """Persist only final entry evidence already matched to an MT5 ticket by reconcile."""
+    if event.status != "placed" or not event.ticket or event.outcome:
+        return
+    outcome = "filled" if state in ("open", "closed") else state
+    if outcome not in ("filled", "expired", "canceled", "failed"):
+        return
+    try:
+        # Diagnostics must never wait on a writer or alter the order journal.
+        with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=rw", uri=True, timeout=0)) as db, db:
+            db.execute("""CREATE TABLE IF NOT EXISTS entry_outcomes (
+                    event_id INTEGER PRIMARY KEY, account_key TEXT NOT NULL, outcome TEXT NOT NULL)""")
+            db.execute("INSERT OR IGNORE INTO entry_outcomes VALUES(?,?,?)", (event.key, account, outcome))
+    except (OSError, sqlite3.Error):
+        pass
+
+
+def check_previous_pending(api, broker, path, details, latest, positions, pending):
+    account = details["account_key"]
+    cursor = details.get("pending_cursor", latest)
+    older = read_events(path, account, pending_cursor=(cursor, latest))
+    if not older:
+        return
+    event = older[0]
+    details["pending_cursor"] = event.key
+    broker.account()
+    outcome = reconcile(api, event, positions, pending)
+    broker.account()
+    remember_pending(path, account, event, outcome)
 
 
 def update_book(api, broker, path, details):
@@ -257,6 +315,12 @@ def update_book(api, broker, path, details):
             state = reconcile(api, last, positions, pending)
             broker.account()
             details["latest"] = [last.key, state]
+            remember_pending(path, details["account_key"], last, state)
+            try:
+                check_previous_pending(api, broker, path, details, last.key, positions, pending)
+            except Exception:
+                # A slow/missing older history record cannot invalidate a newer confirmation.
+                pass
     except Exception:
         # Do not publish exception text (can contain private terminal data).
         details["latest"] = None

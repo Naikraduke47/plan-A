@@ -1,6 +1,7 @@
 """Single-instance Windows panel. Opening it never starts trading."""
 from concurrent.futures import ThreadPoolExecutor
 import os
+import entry_report
 import sys
 import time
 import tkinter as tk
@@ -116,7 +117,7 @@ class Panel:
         bar.pack(side="bottom", fill="x")
         self.stamp = tk.Label(bar, text="กำลังตรวจ…", bg=PALE, fg=MUTED, font=(font, 11))
         self.stamp.pack(side="left")
-        tk.Button(bar, text="ประวัติและขอความช่วยเหลือ", command=self.history, relief="flat",
+        tk.Button(bar, text="ประวัติ / สรุป", command=self.history, relief="flat",
                   bg=PALE, fg=BLUE, font=(font, 12, "bold"), cursor="hand2").pack(side="right")
         panel = tk.Frame(root, bg="white", padx=pad, pady=pad)
         panel.pack(fill="x")
@@ -133,9 +134,9 @@ class Panel:
         self.body = tk.Frame(panel, bg="white")
         self.body.pack(fill="x")
         self.rows = {}
-        for key in ("MT5", "รับสัญญาณ", "จำนวนไม้ GOLD", "ผลเข้าไม้ล่าสุด", "สัญญาณอื่น"):
+        for key in ("ผลเข้าไม้ล่าสุด", "MT5", "รับสัญญาณ", "จำนวนไม้ GOLD", "สัญญาณอื่น"):
             row = tk.Frame(self.body, bg="white", pady=2)
-            tk.Label(row, text=key, bg="white", fg=MUTED, font=(font, self.size-2)).pack(side="left", anchor="n")
+            tk.Label(row, text="สัญญาณล่าสุด" if key=="ผลเข้าไม้ล่าสุด" else key, bg="white", fg=MUTED, font=(font, self.size-2)).pack(side="left", anchor="n")
             val = tk.Label(row, bg="white", fg=NAVY, font=(font, self.size-1, "bold"),
                            justify="right", wraplength=int(width * .65))
             val.pack(side="right")
@@ -323,7 +324,8 @@ class Panel:
             elif name == "state" and key == self.generation:
                 old = self.s
                 self.s = result or Snapshot("unknown", TerminalStatus(), {})
-                if old and old.terminal.identity != self.s.terminal.identity:
+                if old and (old.terminal.identity != self.s.terminal.identity or
+                            (self.s.terminal.issue and not old.terminal.issue)):
                     self.management.set(False)
                     self.notice = ""
                     if self.details and self.details.winfo_exists():
@@ -379,6 +381,87 @@ class Panel:
             messagebox.showinfo("คัดลอกข้อความแล้ว", "วางข้อความในแชต AI เพื่อให้ช่วยตรวจเครื่องนี้\n"
                                "ยังไม่ได้ส่งข้อมูลให้ใคร", parent=self.details)
 
+    def report_tabs(self, window, frame, box):
+        # Query only on user request. Never block Stop on a database read.
+        recent = box.get("1.0", "end-1c")
+        identity = self.s.terminal.identity
+        period, offset, serial = "day", 0, 0
+        tabs = tk.Frame(frame, bg="white")
+        tabs.pack(fill="x")
+        nav = tk.Frame(frame, bg="white")
+        title = tk.Label(nav, text="", bg="white", fg=NAVY)
+        controls = {}
+
+        def display(data):
+            title.configure(text=data["title"])
+            box.configure(state="normal")
+            box.delete("1.0", "end")
+            if data["totals"]:
+                box.insert("end", data["totals"] + "\n\n", "head")
+            box.insert("end", data["body"])
+            box.configure(state="disabled")
+            box.yview_moveto(0)
+
+        def refresh():
+            nonlocal serial
+            serial += 1
+            request = serial
+            for key, button in controls.items():
+                button.configure(bg=BLUE if key == period else PALE, fg="white" if key == period else BLUE)
+            if period == "recent":
+                nav.pack_forget()
+                display(dict(title="", totals="", body=recent))
+                return
+            nav.pack(fill="x", pady=(6,0))
+            prev.configure(state="disabled" if offset >= 5200 else "normal")
+            nxt.configure(state="normal" if offset else "disabled")
+            display(dict(title="กำลังอ่านประวัติ…", totals="", body=""))
+            future = self.pool.submit(entry_report.view, STATE / "alerts.sqlite3", self.s, period, offset)
+
+            def complete():
+                if request != serial or not window.winfo_exists():
+                    return
+                if not self.s or self.s.terminal.identity != identity or self.s.terminal.issue:
+                    window.destroy()
+                    return
+                if not future.done():
+                    window.after(60, complete)
+                    return
+                try:
+                    data = future.result()
+                except Exception:
+                    data = dict(title="อ่านสรุปไม่ได้", totals=entry_report.UNAVAILABLE, body="")
+                display(data)
+            window.after(0, complete)
+
+        def select(key):
+            nonlocal period, offset
+            period, offset = key, 0
+            refresh()
+
+        def move(delta):
+            nonlocal offset
+            offset = max(0, min(5200, offset + delta))
+            refresh()
+
+        def button(row, label, callback):
+            return tk.Button(row, text=label, command=callback, relief="flat", bg=PALE, fg=BLUE,
+                             font=("Leelawadee UI", 11, "bold"))
+
+        for key, name in (("day", "รายวัน"), ("week", "รายสัปดาห์"), ("recent", "ประวัติล่าสุด")):
+            controls[key] = button(tabs, name, lambda key=key: select(key))
+            controls[key].pack(side="left", fill="x", expand=True, padx=2)
+        prev = button(nav, "ก่อนหน้า", lambda: move(1))
+        prev.pack(side="left")
+        nxt = button(nav, "ถัดไป", lambda: move(-1))
+        nxt.pack(side="right")
+        button(nav, "รีเฟรช", refresh).pack(side="right", padx=3)
+        title.pack(fill="x", expand=True)
+        if identity and not self.s.terminal.issue:
+            refresh()
+        else:
+            frame.pack_forget()
+
     def history(self):
         if not self.s:
             return
@@ -387,6 +470,7 @@ class Panel:
         w = self.details = tk.Toplevel(self.root, bg="white")
         w.title(BRAND + "  •  ประวัติและความช่วยเหลือ")
         w.transient(self.root)
+        w.maxsize(max(320, w.winfo_screenwidth()-40), max(320, w.winfo_screenheight()-75))
         tk.Label(w, text=self.s.terminal.account, bg=NAVY, fg="white", pady=8).pack(fill="x")
         bottom = tk.Frame(w, bg=PALE, padx=12, pady=8)
         bottom.pack(fill="x", side="bottom")
@@ -397,6 +481,8 @@ class Panel:
                                  fg=BLUE, bg="white", relief="flat", font=("Leelawadee UI", 12),
                                  command=self.check_update, wraplength=460)
         self.version.pack(fill="x", side="bottom")
+        reports = tk.Frame(w, bg="white", padx=10, pady=6)
+        reports.pack(fill="x")
         box = ScrolledText(w, wrap="word", font=("Leelawadee UI", 13), width=48, height=15,
                            padx=16, pady=10, relief="flat", bg="white", fg=NAVY)
         box.pack(fill="both", expand=True)
@@ -428,6 +514,7 @@ class Panel:
                    "การหยุดบอทไม่ปิดไม้และไม่ยกเลิกไม้รอราคา\n"
                    "ตรวจการเปิดแจ้งเตือนใน TradingView แยกต่างหาก")
         box.configure(state="disabled")
+        self.report_tabs(w, reports, box)
         w.bind("<Escape>", lambda e: w.destroy())
 
     def check_update(self):
