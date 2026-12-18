@@ -115,9 +115,21 @@ class Bridge:
                 result = "unavailable"
             self.update_tunnel(result)
 
-    def demo_connected(self):
-        return (self.tunnel == "ready" and STOP.is_file()
-                and receiver.check_tunnel(STATE) == "ready" and self.tunnel == "ready")
+    def demo_connected(self, *, on_signal=False):
+        # The watcher may be refreshing while the single inbound BUY is claimed.
+        # Obtain a fresh result for this exact endpoint, never retry the order.
+        allowed = ("ready", "retrying") if on_signal else ("ready",)
+        for attempt in range(3):
+            if self.tunnel not in allowed or not STOP.is_file():
+                return False
+            result = receiver.check_tunnel(STATE, timeout=2)
+            if result == "ready":
+                return self.tunnel in allowed and STOP.is_file()
+            if result != "unavailable":
+                return False
+            if attempt < 2:
+                time.sleep(0.2)
+        return False
 
     def monitor(self):
         refresh = 0
@@ -281,7 +293,7 @@ class Bridge:
                 raise ValueError("ตรวจ TEST รอบนี้และ URL ก่อน • ห้ามส่งซ้ำเมื่อไม่ทราบผล")
             setup.prestart(STATE, identity, "record-only", demo=True)
             self.link(self.address, False)
-            self.demo = TimedDemo(STATE, identity, self.test_id, connected=self.demo_connected)
+            self.demo = TimedDemo(STATE, identity, self.test_id, connected=lambda: self.demo_connected(on_signal=True))
             self.test_id = ""
             self.demo.thread.start()
             return self.demo.key

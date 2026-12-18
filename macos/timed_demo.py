@@ -57,7 +57,8 @@ class TimedDemo:
 
     def claim(self):
         # A signal received during a connection problem must never be replayed.
-        ensure(self.connected is None or self.connected(), "demo connection not verified")
+        if self.connected is not None and not self.connected():
+            raise ValueError("demo connection not verified")
         with self.lock:
             ensure(self.phase == "waiting" and not self.cancelled, "demo canceled")
             self.phase = "verifying"
@@ -95,9 +96,11 @@ class TimedDemo:
                    and self.closed is not None, "unverified exit")
             Progress(self.state, self.identity).save(("demo",), ("skip",))
             result = "passed"
-        except Exception:
+        except Exception as exc:
             if self.cancelled:
                 result = "canceled"
+            elif str(exc) == "demo connection not verified":
+                result = "disconnected"
         finally:
             with self.lock:
                 self.phase = result
