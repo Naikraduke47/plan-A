@@ -51,6 +51,25 @@ class PanelTest(unittest.TestCase):
         self.assertNotIn("รับ TEST รอบนี้แล้ว", p.proof.text())
         self.assertFalse(p.demo_start.isEnabled())
 
+    def test_retrying_keeps_round_visible_but_disables_actions(self):
+        p = self.p
+        p.phase, p.test_id = "record","current"
+        p.state.update(test_id="current",test="12:00",configured=True,retrying=True,connected=False)
+        p.render()
+        self.assertFalse(any(x.isEnabled() for x in (p.message,p.probe,p.copy,p.demo_start)))
+        self.assertTrue(p.end_test.isEnabled())
+        self.assertIn("HTTPS",p.proof.text())
+        p.state.update(retrying=False,connected=True)
+        p.render()
+        self.assertTrue(p.demo_start.isEnabled())
+        p.phase, p.test_id = "idle",""
+        p.state["progress"].update(cli=123,times={"test":123})
+        p.render()
+        self.assertIn("CLI",p.proof.text())
+        self.assertTrue(p.start.isEnabled())
+        self.assertFalse(p.demo_start.isEnabled())
+        self.assertNotEqual(p.wizard.numbers[5].text(),"✓")
+
     def test_first_start_cannot_bypass_system_forms_or_test(self):
         p = self.p
         p.state.update(configured=True)

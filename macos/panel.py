@@ -442,7 +442,7 @@ class Panel(QWidget):
                 if self.phase == "demo":
                     self.wizard.finish(result.get("demo") or {})
                 if self.phase == "record" and self.test_id != result.get("test_id"):
-                    self.note.setText("รหัส TEST หมดอายุหรือข้อมูลเปลี่ยน • เปิดตัวรับใหม่")
+                    self.note.setText(result.get("test_error") or "รอบ TEST เปลี่ยน • เปิดตัวรับใหม่")
                     self.halt()
                     continue
                 if old.get("identity") != result["identity"] and getattr(self.wizard,"report_dialog",None):
@@ -555,22 +555,27 @@ class Panel(QWidget):
         self.download.setEnabled(bool(idle and not self.updating and self.available_release))
         self.releases.setEnabled(True)
         recording = self.phase == "record" and bool(self.test_id)
-        self.message.setEnabled(recording)
-        self.probe.setEnabled(recording)
+        retrying = bool(s.get("retrying"))
+        self.message.setEnabled(recording and not retrying)
+        self.probe.setEnabled(recording and not retrying)
         self.end_test.setEnabled(self.phase == "record")
-        if recording:
+        if recording and retrying:
+            self.proof.setText("กำลังตรวจ HTTPS อีกครั้ง • รอเชื่อมต่อก่อนส่ง ห้ามส่ง Alert ซ้ำ")
+        elif recording:
             stamp = s.get("test") if s.get("connected") and self.test_id == s.get("test_id") else ""
             self.proof.setText((f"รับ TEST รอบนี้แล้ว {stamp} • ตรวจเทียบกับประวัติแจ้งเตือนใน TradingView" if stamp
                                 else "รอข้อความทดสอบ • ตรวจ URL และข้อความใน TradingView") + "\n" + self.test_id)
         else:
             tested = s.get("progress", {}).get("tested") and s.get("configured")
-            self.proof.setText("เคยรับ TEST ตรงกับบัญชีและ Webhook นี้แล้ว • ทดสอบใหม่ได้โดยไม่ส่งออเดอร์" if tested
+            self.proof.setText("รับ TEST ผ่าน CLI ตรงกับบัญชีและ Webhook นี้แล้ว • การซ้อมเดโมต้องรับ TEST ใหม่"
+                               if tested and s["progress"].get("cli") else
+                               "เคยรับ TEST ตรงกับบัญชีและ Webhook นี้แล้ว • ทดสอบใหม่ได้โดยไม่ส่งออเดอร์" if tested
                                else "กดรับเพื่อบันทึก แล้วคัดลอก URL และข้อความแยกกัน • ไม่ส่งออเดอร์")
         self.preview.setEnabled(bool(idle and not s["issue"] and not s["real"] and
                                      not s.get("management_review") and s.get("mode") == "stopped"))
         self.record.setEnabled(bool(idle and s.get("identity") and not s.get("issue") and not self.check_required
                                     and s.get("mode") == "stopped" and s.get("stop_set") and not s.get("management_review")))
-        self.copy.setEnabled(self.phase == "record")
+        self.copy.setEnabled(self.phase == "record" and not retrying)
         review = s.get("management_review")
         pending = next_step(s.get("progress", {}), s.get("real"), s.get("configured"))
         self.start.setText("ตรวจผลจัดการไม้" if review else "เริ่มทำงาน")
@@ -612,7 +617,7 @@ class Panel(QWidget):
                              s["account"] + ("   ·   GOLD" if s["identity"] else ""))
         self.account.setStyleSheet("font-weight:600; color:#a3372b;" if s["real"] else "color:#486474;")
         check = s["clock"][1] if s["clock"] else "กำลังตรวจเวลา…"
-        connection = ("เชื่อมแล้ว" if s.get("connected") else
+        connection = ("กำลังเชื่อมต่อใหม่" if retrying else "เชื่อมแล้ว" if s.get("connected") else
                       "กำลังตรวจ" if self.phase in ("record","trading","demo","linking") else
                       "ปิดอยู่" if s["configured"] else "ยังไม่ได้ตั้งค่า")
         self.link_state.setText("รับสัญญาณ  ·  " + connection)

@@ -134,8 +134,9 @@ class Guided(unittest.TestCase):
         b = object.__new__(bridge.Bridge)
         b.serving, b.worker, b.demo = True, None, None
         b.test_id, b.test_identity, b.since = "test",ID,1
+        b.tunnel, b.saved_probe = "ready","test"
         msg = dict(action="demo_once", identity=ID, test_id="test",confirmed=True)
-        with patch("bridge.TimedDemo") as demo, patch("bridge.receipt",return_value="ok"), \
+        with patch("bridge.STOP",Mock()), patch("bridge.TimedDemo") as demo, patch("bridge.receipt",return_value="ok"), \
                 patch("bridge.receiver.check_tunnel",return_value="ready"), patch("bridge.setup.prestart"):
             with self.assertRaises(ValueError):
                 b.handle(msg)
@@ -247,11 +248,12 @@ class Guided(unittest.TestCase):
         def sleep(seconds):
             self.clock.return_value += seconds
         self.enterContext(patch.object(time,"sleep",side_effect=sleep))
-        app = receiver.application(sandbox)
+        callback = Mock()
+        app = receiver.application(sandbox,on_probe=callback)
+        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         def post(message,media):
-            stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             body = message.replace("{{ticker}}","XAUUSD").replace("{{timenow}}",stamp).replace("{{close}}","3000").encode()
-            env = {"PATH_INFO":receiver.route(sandbox),"REMOTE_ADDR":min(receiver.SENDERS),
+            env = {"HTTP_HOST":"test.invalid","PATH_INFO":receiver.route(sandbox),"REMOTE_ADDR":min(receiver.SENDERS),
                    "wsgi.url_scheme":"https","REQUEST_METHOD":"POST","CONTENT_TYPE":media,
                    "CONTENT_LENGTH":str(len(body)),"wsgi.input":io.BytesIO(body)}
             codes = []
@@ -259,6 +261,8 @@ class Guided(unittest.TestCase):
             self.assertEqual(codes,["200 OK"],response)
         probe = "tv-test-000000000000000001"
         post('{"event":"TEST","signal_id":"'+probe+'","sent_at":"{{timenow}}"}',"application/json")
+        post('{"event":"TEST","signal_id":"'+probe+'","sent_at":"{{timenow}}"}',"application/json")
+        callback.assert_called_once_with("test.invalid", receiver.route(sandbox))
         self.assertTrue(bridge.receipt(sandbox/"alerts.sqlite3",probe,0))
         messages = []
         def output(*args,**kwargs):
@@ -275,9 +279,75 @@ class Guided(unittest.TestCase):
         self.assertGreaterEqual(self.guided.requested-self.guided.started,15)
         self.assertGreaterEqual(self.guided.closed,self.guided.requested)
         self.assertTrue(messages[-1].startswith("PASS 1/1"))
+        callback.assert_called_once()
         self.assertEqual(Journal(sandbox/"alerts.sqlite3").recent()[0]["status"],"filled")
         with self.assertRaisesRegex(ValueError,"already used"):
             agent.run(probe,expected_identity=target.identity,guided=self.guided)
+
+    def test_retry_never_authorizes_or_replays_a_demo(self):
+        b = object.__new__(bridge.Bridge)
+        b.test_id, b.worker, b.demo, b.outage = "live", None, None, None
+        with patch("bridge.time.monotonic", side_effect=[0,20,25,86]):
+            b.update_tunnel("unavailable")
+            self.assertEqual(b.tunnel, "retrying")
+            self.assertFalse(b.demo_connected())
+            b.update_tunnel("unavailable")
+            b.update_tunnel("ready")
+            self.assertIsNone(b.outage)
+            b.update_tunnel("url-changed")
+            self.assertEqual(b.tunnel,"url-changed")
+            b.demo = Mock()
+            b.update_tunnel("unavailable")
+            b.demo.command.assert_not_called()
+            self.d.connected = b.demo_connected
+            with self.assertRaisesRegex(ValueError,"connection"):
+                self.d.claim()
+            b.update_tunnel("unavailable")
+            self.assertEqual(b.tunnel, "unavailable")
+            b.demo.command.assert_called_once()
+        b.worker = Mock()
+        b.update_tunnel("unavailable")
+        self.assertEqual(b.tunnel, "unavailable")
+
+    def test_cli_probe_bound_to_pinned_demo_and_original_route(self):
+        self.state.mkdir()
+        stop = self.state / "mt5-worker.stop"
+        stop.touch()
+        route = service.receiver.route(self.state)
+        url = self.state / "webhook-url.txt"
+        url.write_text("https://one.invalid"+route)
+        demo = Obj(account_type="demo", identity=ID)
+        active = Obj(issue="", real=False, identity=ID)
+        with patch.object(service, "configured_target",return_value=demo), \
+             patch.object(service.bot_status,"mt5_status",return_value=active):
+            record = service.cli_recorder(self.state)
+            self.assertFalse(record("wrong.invalid",route))
+            self.assertFalse(record("one.invalid",route+"changed"))
+            active.real = True
+            self.assertFalse(record("one.invalid",route))
+            active.real = False
+            self.assertFalse(service.progress(self.state, ID)["tested"])
+            self.assertTrue(record("one.invalid",route))
+            result = service.progress(self.state, ID)
+            self.assertTrue(result["tested"] and result["cli"])
+            self.assertFalse(service.progress(self.state,"b"*64)["tested"])
+            self.assertFalse(result["times"].get("demo"))
+            url.write_text("https://two.invalid"+route)
+            self.assertFalse(record("one.invalid",route))
+            self.assertFalse(service.progress(self.state, ID)["tested"])
+            stop.unlink()
+            self.assertFalse(record("one.invalid",route))
+
+    def test_legacy_cli_only_provides_history(self):
+        import sqlite3
+        self.state.mkdir()
+        with contextlib.closing(sqlite3.connect(self.state/"alerts.sqlite3")) as db:
+            db.executescript("""CREATE TABLE agent_demo_runs(test_id TEXT PRIMARY KEY);
+                CREATE TABLE signals (id, payload, mode, status, updated);
+                INSERT INTO agent_demo_runs VALUES('old');
+                INSERT INTO signals VALUES('old','{"event":"TEST"}','capture','recorded',100);""")
+        self.assertEqual(service.previous_probe(self.state),100)
+        self.assertFalse(service.progress(self.state,ID)["tested"])
 
     def test_test_receipt_scoped_to_installation_account_url_and_route(self):
         self.state.mkdir()
@@ -344,7 +414,8 @@ class Guided(unittest.TestCase):
                 stamp=client.send.call_args.args[0][-8:]
                 return bytes([36,2])+bytes(22)+stamp*3
             client.recv.side_effect=reply
-            clock.side_effect=[1000,1000,1000,1002,1000,1000]
+            clock.side_effect=[1000,1000,1000,1002,1002,1002,1000,1002,1002,1004,1000,1000]
+            self.assertAlmostEqual(wine_clock.sample(),0)
             self.assertAlmostEqual(wine_clock.sample(),0)
             with self.assertRaises(ValueError):
                 wine_clock.sample()

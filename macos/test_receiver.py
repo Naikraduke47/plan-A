@@ -51,6 +51,12 @@ class LocalIngress(unittest.TestCase):
             for status in ("recorded", "duplicate"):
                 with urlopen(req, timeout=3) as response:
                     self.assertEqual(json.load(response)["result"], status)
+            service.update_tunnel("unavailable")
+            paused = service.status()
+            self.assertEqual(paused["test_id"], test_id)
+            self.assertTrue(paused["retrying"])
+            self.assertFalse(paused["test"] or paused["connected"])
+            service.update_tunnel("ready")
             self.assertTrue(service.status()["test"])
             with patch.object(receiver, "receiver_public_url", return_value="https://test.invalid"):
                 self.assertTrue(service.status()["progress"]["tested"])
@@ -63,6 +69,10 @@ class LocalIngress(unittest.TestCase):
                 service.start("a" * 64)
             with self.assertRaises(ValueError):
                 service.handle(dict(action="approve", challenge=""))
+            service.update_tunnel("url-changed")
+            stale = service.status()
+            self.assertFalse(stale["test_id"])
+            self.assertIn("Webhook",stale["test_error"])
             service.close()
             self.assertFalse(service.serving.is_alive())
             self.assertFalse(service.channels)

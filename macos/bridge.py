@@ -67,6 +67,9 @@ class Bridge:
         self.saved_probe = self.test_id = self.test_identity = ""
         self.demo = None
         self.tunnel = None
+        self.outage = None
+        self.test_error = ""
+        self.previous_probe = setup.previous_probe(STATE)
         self.since = 0
         self.managing = False
         self.picker = Picker(STATE)
@@ -78,17 +81,43 @@ class Bridge:
         threading.Thread(target=self.monitor, daemon=True).start()
         threading.Thread(target=self.watch_tunnel, daemon=True).start()
 
+    def update_tunnel(self, result):
+        # Only a stopped, record-only rehearsal can survive a transient check.
+        # Never restore an expired ID, retry an order or mask a changed route.
+        if result == "unavailable" and not self.worker and (self.test_id or self.demo):
+            now = time.monotonic()
+            if self.outage is None:
+                self.outage = now
+            if now - self.outage < 60:
+                result = "retrying"
+        else:
+            self.outage = None
+        self.tunnel = result
+        demo = self.demo
+        if demo and result not in ("ready", "retrying"):
+            demo.command(demo.key, demo.identity, "cancel_demo")
+
     def watch_tunnel(self):
         while not self.closed.wait(4):
-            if self.address and self.serving:
-                try:
-                    s = bot_status.inspect_state(STATE)
-                    self.tunnel = receiver.check_tunnel(STATE, mode=s.health)
-                except Exception:
-                    self.tunnel = "unavailable"
-                demo = self.demo
-                if demo and self.tunnel != "ready":
-                    demo.command(demo.key, demo.identity, "cancel_demo")
+            if not self.address or not self.serving:
+                continue
+            try:
+                s = bot_status.inspect_state(STATE)
+                recording = not self.worker and bool(self.test_id or self.demo)
+                if recording and (not s.stop_set or s.mode != "stopped" or
+                                  s.health not in ("offline", "record-only")):
+                    result = "mode-changed"
+                elif recording and s.health == "offline":
+                    result = "unavailable"
+                else:
+                    result = receiver.check_tunnel(STATE, mode=s.health)
+            except Exception:
+                result = "unavailable"
+            self.update_tunnel(result)
+
+    def demo_connected(self):
+        return (self.tunnel == "ready" and STOP.is_file()
+                and receiver.check_tunnel(STATE) == "ready" and self.tunnel == "ready")
 
     def monitor(self):
         refresh = 0
@@ -119,15 +148,25 @@ class Bridge:
         self.last_poll = time.time()
         s = bot_status.inspect_state(STATE)
         identity = s.terminal.identity
-        if self.test_id and (self.test_identity != identity or self.tunnel in ("url-changed","url-not-saved","unavailable")
-                             or not 0 <= time.time() - self.since <= 1800):
-            self.test_id = ""
+        if self.test_id:
+            if self.test_identity != identity or s.terminal.issue:
+                self.test_error = "บัญชี MT5 เปลี่ยนหรืออ่านไม่ได้ • ตรวจบัญชีก่อนเปิดตัวรับใหม่"
+            elif not 0 <= time.time() - self.since <= 1800:
+                self.test_error = "TEST หมดอายุ 30 นาที • เปิดตัวรับใหม่"
+            elif self.tunnel in ("url-changed", "url-not-saved"):
+                self.test_error = "Webhook เปลี่ยน • ตรวจ URL ก่อนเปิดตัวรับใหม่"
+            elif self.tunnel == "unavailable":
+                self.test_error = "ตรวจ HTTPS ไม่สำเร็จภายใน 60 วินาที • ตรวจเครือข่ายแล้วเปิดตัวรับใหม่"
+            elif self.tunnel == "mode-changed" or not s.stop_set or s.mode != "stopped":
+                self.test_error = "สถานะตัวรับเปลี่ยน • ตรวจสถานะหยุดก่อนเริ่มใหม่"
+            if self.test_error:
+                self.test_id = ""
         test = receipt(DB, self.test_id, self.since) if self.serving and not self.worker else ""
         if test and identity and self.test_id != self.saved_probe and self.tunnel == "ready":
             proof = setup.test_proof(STATE, identity)
             if (proof and self.address and not s.terminal.issue and s.health == "record-only"
                     and URL.read_text(encoding="utf-8") == self.address + receiver.route(STATE)
-                    and proof.save(("test",)) and setup.History(STATE, identity).save(("test",))):
+                    and setup.save_test(STATE, identity, proof)):
                 self.saved_probe = self.test_id
         if (not self.test_id or self.saved_probe != self.test_id or self.tunnel != "ready"
                 or s.health != "record-only" or s.terminal.issue):
@@ -146,9 +185,10 @@ class Bridge:
                     counts=panel_state.counts(s), last=panel_state.last_order(s),
                     entry=panel_state.latest_entry(s), system_issue=issue,
                     entry_prices=s.entry.prices if s.entry and (not active or s.entry.session == s.session) else "",
-                    progress=setup.progress(STATE, identity), demo=self.demo.view() if self.demo else None,
+                    progress=dict(setup.progress(STATE, identity), previous=self.previous_probe), demo=self.demo.view() if self.demo else None,
                     events=[" • ".join(filter(None, (e.line(), e.result, e.points, e.prices))) for e in s.events or ()],
-                    test=test, test_id=self.test_id, managing=self.managing and active,
+                    test=test, test_id=self.test_id, test_error=self.test_error,
+                    retrying=self.tunnel == "retrying", managing=self.managing and active,
                     challenge=self.challenge, failure=self.failure,
                     help=panel_state.help_text(s, self.clock, self.tunnel).replace("Windows","Mac"))
 
@@ -236,11 +276,12 @@ class Bridge:
             identity = msg["identity"]
             if (msg.get("confirmed") is not True or not self.test_id or msg.get("test_id") != self.test_id
                     or self.test_identity != identity or not 0 <= time.time() - self.since <= 1800
-                    or not receipt(DB, self.test_id, self.since) or receiver.check_tunnel(STATE) != "ready"):
+                    or self.test_id != self.saved_probe or not receipt(DB, self.test_id, self.since)
+                    or not self.demo_connected()):
                 raise ValueError("ตรวจ TEST รอบนี้และ URL ก่อน • ห้ามส่งซ้ำเมื่อไม่ทราบผล")
             setup.prestart(STATE, identity, "record-only", demo=True)
             self.link(self.address, False)
-            self.demo = TimedDemo(STATE, identity, self.test_id)
+            self.demo = TimedDemo(STATE, identity, self.test_id, connected=self.demo_connected)
             self.test_id = ""
             self.demo.thread.start()
             return self.demo.key
@@ -304,8 +345,10 @@ class Bridge:
             if save:
                 terminal = bot_status.inspect_state(STATE).terminal
                 proof = setup.test_proof(STATE, terminal.identity)
-                if terminal.identity != msg["identity"] or terminal.issue or not proof or not proof.save(clear=("test",)):
+                if terminal.identity != msg["identity"] or terminal.issue or not proof or not proof.save(clear=("test","cli")):
                     raise ValueError("ตรวจบัญชีและสิทธิ์บันทึกผล TEST แล้วลองอีกครั้ง")
+                self.test_error = ""
+                self.outage = None
                 self.test_identity = terminal.identity
                 self.saved_probe = ""
                 self.since = time.time()
