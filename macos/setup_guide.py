@@ -267,13 +267,17 @@ class Guide(QWidget):
                 text = f"{h.get('count',0)}/4 ใน 24 ชม."
             elif key == "connected":
                 done = bool(s.get("connected") and s.get("configured"))
-                text = "เชื่อมแล้ว" if done else "ปิดอยู่" if s.get("configured") else "รอตั้งค่า"
+                text = "กำลังตรวจซ้ำ" if s.get("retrying") else "เชื่อมแล้ว" if done else "ปิดอยู่" if s.get("configured") else "รอตั้งค่า"
             elif key == "test":
                 done = current_test
                 if current_test:
                     text = "รับรอบนี้แล้ว"
                 elif p.phase == "record":
                     text = "รอ TEST รอบนี้"
+                elif h.get("cli"):
+                    text = "ผ่าน CLI • " + stamp(h["cli"])
+                elif not h.get("tested") and h.get("previous"):
+                    text = "ประวัติเครื่อง • " + stamp(h["previous"])
                 elif times.get(key):
                     text = ("ครั้งก่อน " if h.get("tested") else "ต้องทดสอบใหม่ • ") + stamp(times[key])
             elif key == "demo":
@@ -299,13 +303,14 @@ class Guide(QWidget):
                                      and not s.get("issue") and h.get("count")==4))
         d = s.get("demo") or {}
         phase = d.get("phase") if p.phase=="demo" and self.key and d.get("key")==self.key else None
-        p.buy_copy.setEnabled(phase=="waiting" and bool(d.get("message")))
+        p.buy_copy.setEnabled(phase=="waiting" and bool(d.get("message")) and not s.get("retrying"))
         p.cancel_demo.setEnabled(phase in ("waiting","preparing"))
         if p.phase == "demo":
             p.stop.setEnabled(p.cancel_demo.isEnabled())
         p.close_demo.setEnabled(phase=="countdown" and not d.get("early"))
         if phase:
-            p.proof.setText(dict(waiting="รอ BUY SIGNAL ไม่เกิน 420 วินาที • Webhook เท่านั้น",
+            p.proof.setText(dict(waiting=("กำลังตรวจ HTTPS ซ้ำ • ยังไม่ส่ง Alert" if s.get("retrying") else
+                                          "รอ BUY SIGNAL ไม่เกิน 420 วินาที • Webhook เท่านั้น"),
                                 verifying="กำลังตรวจสถานะใน MT5", countdown=f"เริ่มปิดใน {d.get('left')} วินาที",
                                 closing="สั่งปิดแล้ว • กำลังตรวจ History", canceling="กำลังยกเลิกการรอ").get(phase,"กำลังตรวจเดโม…"))
 

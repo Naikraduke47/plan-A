@@ -81,7 +81,7 @@ def reply(start, status, result, mode="record-only"):
     return [body]
 
 
-def application(state):
+def application(state, *, on_probe=None):
     private_path = route(state).encode()
     journal = Journal(state / "alerts.sqlite3")
     planb.initialize(journal)
@@ -126,6 +126,12 @@ def application(state):
                 raise ValueError("expected a JSON object")
             event = Probe.parse(obj) if obj.get("event") == "TEST" else Signal.parse(obj, SYMBOL)
             outcome, mode = journal.receipt(event, "capture" if isinstance(event, Probe) else "worker")
+            if on_probe and isinstance(event, Probe) and (outcome, mode) == ("recorded", "capture"):
+                try:
+                    on_probe(env.get("HTTP_HOST"), path)
+                except Exception:
+                    # Receipt is already committed. Do not cause a webhook replay.
+                    print("Could not bind TEST to the Mac demo. Verify in the panel.", flush=True)
         except FileExistsError:
             return reply(start, "409 Conflict", "signal_id already used with different data")
         except SignalTimeError as exc:
@@ -229,7 +235,11 @@ def main():
             print(received, "observed", row["event_json"])
     else:
         from waitress import serve
-        serve(application(STATE), **server_options())
+        on_probe = None
+        if os.environ.get("NONG_ZUUS_MAC") == "1":
+            from mac_service import cli_recorder
+            on_probe = cli_recorder(STATE)
+        serve(application(STATE, on_probe=on_probe), **server_options())
 
 
 def server_options():

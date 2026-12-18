@@ -17,7 +17,8 @@ from mac_service import History as Progress
 class TimedDemo:
     form = None
 
-    def __init__(self, state, identity, probe):
+    def __init__(self, state, identity, probe, *, connected=None):
+        self.connected = connected
         self.state, self.identity, self.probe = state, identity, probe
         self.key = secrets.token_hex(16)
         self.lock = threading.Lock()
@@ -55,6 +56,8 @@ class TimedDemo:
             self.phase = "waiting"
 
     def claim(self):
+        # A signal received during a connection problem must never be replayed.
+        ensure(self.connected is None or self.connected(), "demo connection not verified")
         with self.lock:
             ensure(self.phase == "waiting" and not self.cancelled, "demo canceled")
             self.phase = "verifying"

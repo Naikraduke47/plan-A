@@ -1,5 +1,6 @@
 """Wine-side setup operations. Return fixed descriptions, never terminal data."""
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
+import sqlite3
 import hashlib
 import io
 import os
@@ -16,7 +17,7 @@ from updates import VERSION
 
 class History(Progress):
     version = VERSION
-    keys = (*Progress.keys, "bound", "price", "ngrok", "checked", "connected")
+    keys = (*Progress.keys, "bound", "price", "ngrok", "checked", "connected", "cli")
 
 
 def test_proof(state, identity):
@@ -35,11 +36,64 @@ def test_proof(state, identity):
     return History(state, scope.hexdigest())
 
 
+def save_test(state, identity, proof, *, cli=False):
+    current = test_proof(state, identity)
+    if not current or not proof or current.path != proof.path:
+        return False
+    keys = ("test", "cli") if cli else ("test",)
+    return (History(state, identity).save(("test",)) and
+            current.save(keys, ("cli",)))
+
+
+def cli_recorder(state):
+    """Attach a receipt only to the pinned demo and original webhook of this CLI server."""
+    try:
+        target = configured_target(state)
+        stamp = (state / "mt5-worker.stop").stat().st_mtime_ns
+    except (OSError, ValueError, RuntimeError):
+        return None
+    proof = test_proof(state, target.identity)
+    if target.account_type != "demo" or not proof:
+        return None
+    route = receiver.route(state)
+    url = (state / "webhook-url.txt").read_text(encoding="utf-8")
+    stop = state / "mt5-worker.stop"
+
+    def record(host, path):
+        if (not host or path != route or url != "https://" + host + path
+                or not stop.exists() or stop.stat().st_mtime_ns != stamp):
+            return False
+        terminal = bot_status.mt5_status(target, target.identity)
+        if terminal.issue or terminal.real or terminal.identity != target.identity:
+            return False
+        return save_test(state, target.identity, proof, cli=True)
+
+    return record
+
+
+def previous_probe(state):
+    # Old CLI runs recorded no account/URL binding. Never turn this timestamp
+    # into readiness, a current-session check mark or another demo permit.
+    db = state / "alerts.sqlite3"
+    if not db.is_file():
+        return None
+    try:
+        with closing(sqlite3.connect(db.resolve().as_uri()+"?mode=ro", uri=True, timeout=0.2)) as con:
+            return con.execute("""SELECT max(s.updated) FROM signals s
+                JOIN agent_demo_runs r ON s.id = r.test_id
+                WHERE s.mode='capture' AND s.status='recorded'
+                AND json_extract(s.payload,'$.event')='TEST' AND s.updated BETWEEN 1 AND ?""",
+                (time.time(),)).fetchone()[0]
+    except sqlite3.Error:
+        return None
+
+
 def progress(state, identity):
     h = History(state, identity)
     proof = test_proof(state, identity)
     return dict(times=h.times, fresh=[key for key in h.keys if h.recent(key)],
                 tested=bool(proof and proof.times.get("test")),
+                cli=proof.times.get("cli") if proof and proof.times.get("test") else None,
                 count=sum(h.recent(f) for f in FORMS), version=VERSION)
 
 
