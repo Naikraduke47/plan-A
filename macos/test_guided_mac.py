@@ -181,10 +181,10 @@ class Guided(unittest.TestCase):
 
     def test_price_edges(self):
         for side in ("BUY","SELL"):
-            for delta in (-3,149,150,151):
+            for delta in (-3,199,200,201):
                 price=Decimal("3100")+Decimal(delta if side=="BUY" else -delta)/100
                 edge=EntryPrice.compare(side,Decimal("3100"),price,price,Decimal("0.01"))
-                if delta<=150:
+                if delta<=200:
                     edge.check(DEFAULT_MAX_ADVERSE_POINTS)
                 else:
                     with self.assertRaises(ValueError):

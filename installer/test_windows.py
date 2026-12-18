@@ -45,8 +45,8 @@ class WindowsSmoke(unittest.TestCase):
         panel.details = None
         panel.build()
         event = Event(5,"run",time.time(),"BUY  0.01 ล็อต","ข้าม • ราคาเกินระยะที่กำหนด",
-                      stage="SIGNAL",status="skipped",points="เสียเปรียบ 151/150 จุด • เกิน 1 จุด",
-                      prices="Entry 3000 • Ask 3001.51 • สเปรด 5 จุด")
+                      stage="SIGNAL",status="skipped",points="เสียเปรียบ 201/200 จุด • เกิน 1 จุด",
+                      prices="Entry 3000 • Ask 3002.01 • สเปรด 5 จุด")
         panel.s = Snapshot("running", TerminalStatus("", "เดโม", False, "a"*64), {},
                            health="demo",session="run",events=(event,),entry=event,
                            details=dict(positions=1,orders=0,book_time=time.time()))
@@ -64,7 +64,8 @@ class WindowsSmoke(unittest.TestCase):
         panel.details.withdraw()
         root.update_idletasks()
         panel.details.destroy()
-        filled = replace(event,status="filled",points="เสียเปรียบ 150/150 จุด")
+        filled = replace(event,status="filled",points="เสียเปรียบ 200/200 จุด",
+                         prices="Entry 3000 • Ask 3002.00 • สเปรด 5 จุด")
         panel.s = replace(panel.s,mode="stopped",health="offline",events=(filled,),entry=filled)
         panel.render()
         self.assertIn("เข้าไม้แล้ว",label["text"])

@@ -17,7 +17,7 @@ $python = Join-Path $env:LOCALAPPDATA 'MT5ScreenTrader\venv\Scripts\python.exe'
 
 ## ทดสอบ Market Order ครั้งเดียวบนเครื่องนี้
 
-เปิดตัวรับฉบับปัจจุบันด้วย `.\start-receiver.ps1 -RecordOnly` เตรียม Price Alert บนกราฟ XAUUSD แบบ **Only Once** ใช้ Webhook ของเครื่องนี้ ตัวส่งเดโมครั้งเดียวใช้เพดาน **150 จุด** เป็นค่าเริ่มต้น สำหรับ GOLD บัญชีนี้เท่ากับส่วนต่างราคา 1.50 ถ้าราคาเสียเปรียบ 150 จุดพอดีจะผ่านการตรวจราคา ถ้าเกินให้ข้าม ก่อนเริ่มรอบให้กำหนด `$sl` และ `$tp` ตามราคาขณะทดสอบ
+เปิดตัวรับฉบับปัจจุบันด้วย `.\start-receiver.ps1 -RecordOnly` เตรียม Price Alert บนกราฟ XAUUSD แบบ **Only Once** ใช้ Webhook ของเครื่องนี้ ตัวส่งเดโมครั้งเดียวใช้เพดาน **200 จุด** เป็นค่าเริ่มต้น สำหรับ GOLD บัญชีนี้เท่ากับส่วนต่างราคา 2.00 ถ้าราคาเสียเปรียบ 200 จุดพอดีจะผ่านการตรวจราคา ถ้าเกินให้ข้าม ก่อนเริ่มรอบให้กำหนด `$sl` และ `$tp` ตามราคาขณะทดสอบ
 
 ```powershell
 $python = Join-Path $env:LOCALAPPDATA 'MT5ScreenTrader\venv\Scripts\python.exe'

@@ -38,16 +38,16 @@ class EntryCheckTest(unittest.TestCase):
             with self.subTest(limit=limit), self.assertRaises(ValueError):
                 points_limit(limit)
 
-    def test_default_accepts_150_points_and_rejects_151_on_both_sides(self):
+    def test_default_accepts_200_points_and_rejects_201_on_both_sides(self):
         for side, bid, ask, beyond_bid, beyond_ask in [
-            ("BUY", "3001.49", "3001.50", "3001.50", "3001.51"),
-            ("SELL", "2998.50", "2998.51", "2998.49", "2998.50"),
+            ("BUY", "3001.99", "3002.00", "3002.00", "3002.01"),
+            ("SELL", "2998.00", "2998.01", "2997.99", "2998.00"),
         ]:
             with self.subTest(side=side):
                 at_limit = EntryPrice.compare(side, "3000", bid, ask, "0.01")
-                self.assertIn("limit=150 ", at_limit.check(DEFAULT_MAX_ADVERSE_POINTS))
+                self.assertIn("limit=200 ", at_limit.check(DEFAULT_MAX_ADVERSE_POINTS))
                 beyond = EntryPrice.compare(side, "3000", beyond_bid, beyond_ask, "0.01")
-                with self.assertRaisesRegex(ValueError, "adverse_points=151 "):
+                with self.assertRaisesRegex(ValueError, "adverse_points=201 "):
                     beyond.check(DEFAULT_MAX_ADVERSE_POINTS)
 
     def setup_worker(self, entry="3000"):
