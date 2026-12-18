@@ -17,7 +17,7 @@ from entry_price import EntryPrice, DEFAULT_MAX_ADVERSE_POINTS
 
 ID = "a"*64
 KEY = "b"*32
-MSG = alert_text(KEY,"BUY",Decimal("3100"),Decimal("3112"),Decimal("0.01"))
+MSG = alert_text(KEY,"BUY",Decimal("3100"),Decimal("3112"),Decimal("0.01"),entry=Decimal("3106"))
 
 
 class Guided(unittest.TestCase):
@@ -142,6 +142,10 @@ class Guided(unittest.TestCase):
                 b.handle(msg)
             b.link, b.address = Mock(), "mock"
             b.since = bridge.time.time()
+            with patch.object(b,"demo_connected",return_value=False):
+                self.assertEqual(b.handle(msg),{"pending":True})
+                self.assertEqual(b.test_id,"test")
+                demo.assert_not_called()
             b.handle(msg)
             for action in ("demo_once","preview","start","switch_account","receive"):
                 with self.assertRaises(ValueError):
@@ -200,7 +204,7 @@ class Guided(unittest.TestCase):
         from demo_target import DemoTarget
         from signals import Journal
         import tempfile
-        from self_service import BUY_MESSAGE
+        from timed_demo import BUY_MESSAGE
         sandbox = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (sandbox/"mt5-worker.stop").touch()
         target = DemoTarget(123,sandbox/"terminal64.exe")
@@ -270,6 +274,8 @@ class Guided(unittest.TestCase):
             messages.append(line)
             if line.startswith("BUY SIGNAL:"):
                 self.assertRegex(line,BUY_MESSAGE)
+                self.assertIn("Entry: 3000.1\n",line)
+                self.assertNotIn("{{close}}",line)
                 post(line,"text/plain")
                 post(line,"text/plain")
         with patch("builtins.print",side_effect=output):
@@ -355,6 +361,37 @@ class Guided(unittest.TestCase):
             self.assertFalse(service.progress(self.state, ID)["tested"])
             stop.unlink()
             self.assertFalse(record("one.invalid",route))
+
+    def test_priced_test_is_still_a_probe_only(self):
+        from receiver import Probe
+        from datetime import datetime, timezone
+        fields = dict(event="TEST",signal_id="test-mt5",sent_at=datetime.now(timezone.utc).isoformat())
+        self.assertIsInstance(Probe.parse(fields), Probe)
+        data = dict(fields, entry="3000.15",sl="2994",tp="3006.15")
+        msg = Probe.parse(data)
+        self.assertIsInstance(msg,Probe)
+        self.assertEqual((msg.entry,msg.sl,msg.tp),("3000.15","2994","3006.15"))
+        for bad in (dict(fields,entry="3000"),dict(data,tp="2999"),dict(data,sl="nan"),
+                    dict(data,side="BUY"),dict(data,lots="0.01")):
+            with self.assertRaises(ValueError):
+                Probe.parse(bad)
+
+    def test_test_price_only_uses_new_mt5_quote(self):
+        from contextlib import nullcontext
+        terminal = self.enterContext(patch("mt5_screen.DemoTerminal")).return_value
+        terminal.quote.return_value = Obj(bid=3000.0,ask=3000.15)
+        self.enterContext(patch("demo_target.use_desktop_target",return_value=Obj(identity=ID)))
+        self.enterContext(patch("mt5_worker.worker_lock",return_value=nullcontext()))
+        guard = self.enterContext(patch("mac_service.guard"))
+        self.enterContext(patch.object(service.mt5,"symbol_info",return_value=Obj(trade_tick_size=.01)))
+        self.enterContext(patch.object(service.mt5,"shutdown"))
+        prices = service.quote_test(self.state,ID)
+        terminal.quote.assert_called_once_with(4,require_new=True)
+        self.assertEqual(prices,dict(entry="3000.15",sl="2994.00",tp="3006.15"))
+        self.assertEqual(guard.call_count,2)
+        terminal.quote.side_effect=ValueError("stale quote")
+        with self.assertRaises(ValueError):
+            service.quote_test(self.state,ID)
 
     def test_legacy_cli_only_provides_history(self):
         import sqlite3

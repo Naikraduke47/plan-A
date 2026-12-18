@@ -97,6 +97,31 @@ def progress(state, identity):
                 count=sum(h.recent(f) for f in FORMS), version=VERSION)
 
 
+def quote_test(state, identity):
+    """Read-only BUY example. No order form or dispatch is involved."""
+    from decimal import Decimal
+    from demo_target import use_desktop_target
+    from mt5_screen import DemoTerminal
+    from mt5_worker import worker_lock
+    from planb_order_once import fresh_levels
+    guard(state, identity, "record-only")
+    with worker_lock(state):
+        try:
+            ensure(use_desktop_target(for_session=True).identity == identity, "บัญชีเปลี่ยน")
+            broker = DemoTerminal()
+            tick = broker.quote(4, require_new=True)
+            info = mt5.symbol_info(broker.symbol)
+            ensure(info and info.trade_tick_size > 0, "ตรวจราคา GOLD ใน MT5")
+            sl, tp = fresh_levels("BUY", tick, Decimal("6.00"), info.trade_tick_size)
+            entry = Decimal(str(tick.ask))
+            ensure(sl < entry < tp, "ตรวจราคาใหม่")
+            broker.account()
+        finally:
+            mt5.shutdown()
+    guard(state, identity, "record-only")
+    return dict(entry=format(entry, "f"), sl=format(sl, "f"), tp=format(tp, "f"))
+
+
 def guard(state, identity, health, demo=False):
     s = bot_status.inspect_state(state)
     ensure(stopped(s, identity, health) and not s.details.get("management_review")

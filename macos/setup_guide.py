@@ -224,7 +224,8 @@ class Guide(QWidget):
         d = self.p.state.get("demo") or {}
         if self.key and self.key == d.get("key") and d.get("phase") == "waiting" and self.p.phase=="demo":
             QApplication.clipboard().setText(d["message"])
-            self.p.note.setText("วาง BUY SIGNAL ครั้งเดียวใน Price Alert • Once only • Webhook URL เท่านั้น")
+            prices = "   ".join(d["message"].splitlines()[1:4])
+            self.p.note.setText("คัดลอก BUY SIGNAL จาก MT5 แล้ว • " + prices)
 
     def render(self):
         p, s = self.p, self.p.state
