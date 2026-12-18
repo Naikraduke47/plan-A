@@ -21,11 +21,58 @@ class PanelTest(unittest.TestCase):
         p.timer.stop()
         p.phase = "idle"
         p.state = dict(mode="stopped", issue="", account="demo", identity="key", health="offline",
+                       progress=dict(fresh=["system","price"], count=4, tested=True), stop_set=True,
                        bound=True, real=False, clock=[1, "verified"], configured=False, counts="",
                        events=[], last="", test="")
         p.send = Mock()
         p.waiting = False
         self.addCleanup(p.deleteLater)
+
+    def test_no_green_check_for_failed_clock_ngrok_or_old_probe(self):
+        p = self.p
+        p.state.update(clock=[2,"เวลาไม่ตรง"], progress=dict(times={"checked":12,"ngrok":12,"test":12},
+                       count=4, fresh=["system"], tested=False))
+        p.render()
+        for i in (0,4,5):
+            self.assertNotEqual(p.wizard.numbers[i].text(), "✓")
+        self.assertFalse(p.start.isEnabled())
+        p.phase, p.test_id = "record", "active"
+        p.state.update(clock=[1,"ok"], configured=True, connected=True, test_id="old", test="10:00")
+        p.render()
+        self.assertEqual(p.wizard.numbers[4].text(), "✓")
+        self.assertNotEqual(p.wizard.numbers[5].text(), "✓")
+        p.state.update(test_id="active")
+        p.state["progress"]["tested"] = True
+        p.render()
+        self.assertEqual(p.wizard.numbers[5].text(), "✓")
+        self.assertTrue(p.demo_start.isEnabled())
+        p.state.update(connected=False)
+        p.render()
+        self.assertNotIn("รับ TEST รอบนี้แล้ว", p.proof.text())
+        self.assertFalse(p.demo_start.isEnabled())
+
+    def test_first_start_cannot_bypass_system_forms_or_test(self):
+        p = self.p
+        p.state.update(configured=True)
+        for fresh,count,tested,real,action in [
+                ([],4,True,False,"ตรวจระบบ"), (["system"],3,True,False,"ไปซ้อม"),
+                (["system"],4,False,False,"ไปที่ TradingView"), (["system"],0,False,True,"ไปที่ TradingView")]:
+            p.state.update(progress=dict(fresh=fresh,count=count,tested=tested), real=real)
+            p.render()
+            self.assertEqual(p.resolve.text(), action)
+            self.assertFalse(p.start.isEnabled())
+            with patch("panel.tunnel.launch") as launch:
+                p.begin_session(True)
+                launch.assert_not_called()
+        p.state["progress"]["tested"] = True
+        p.render()
+        self.assertTrue(p.start.isEnabled())
+        self.assertFalse(p.preview.isEnabled())
+        self.assertTrue(p.alert.isHidden())
+        p.state.update(stop_set=False)
+        p.render()
+        self.assertFalse(p.record.isEnabled())
+        self.assertFalse(p.start.isEnabled())
 
     def test_open_and_refresh_only_request_status(self):
         self.p.render()
@@ -33,6 +80,22 @@ class PanelTest(unittest.TestCase):
         self.p.send.assert_called_once_with("status")
         self.assertFalse(self.p.start.isEnabled())
         self.assertTrue(self.p.preview.isEnabled())
+
+    def test_verification_requires_fresh_status_before_start(self):
+        p = self.p
+        for actual in ("different", "verified"):
+            p.state.update(identity="", issue="ตรวจบัญชี", needs_verification=True, configured=True)
+            p.render()
+            self.assertFalse(p.start.isEnabled())
+            p.resolve.click()
+            p.send.assert_called_with("verify_active")
+            self.reply("verify_active", dict(identity="verified", allowed=False))
+            self.assertFalse(p.start.isEnabled())
+            self.reply("status", dict(p.state, identity=actual, issue="", needs_verification=False, real=True))
+            self.assertEqual(p.start.isEnabled(), actual == "verified")
+            self.assertFalse(p.manage.isEnabled())
+            self.assertTrue(p.wizard.rows[3].isHidden())
+            self.assertTrue(p.wizard.rows[6].isHidden())
 
     def test_demo_preview_and_start_gates(self):
         p = self.p
@@ -68,7 +131,7 @@ class PanelTest(unittest.TestCase):
     def test_permission_for_one_launch_only(self):
         p = self.p
         p.state["configured"] = True
-        p.state["progress"] = dict(fresh=["system","BUY","SELL","BUY STOP","SELL STOP"])
+        p.state["progress"] = dict(fresh=["system","BUY","SELL","BUY STOP","SELL STOP"],count=4,tested=True)
         p.api_identity, p.api_ready = "key", True
         p.render()
         p.manage.setChecked(True)
@@ -82,7 +145,7 @@ class PanelTest(unittest.TestCase):
         p = self.p
         p.phase = "record"
         p.test_id = "tv-test-42"
-        p.state.update(test_id="tv-test-41", test="11:59:00")
+        p.state.update(connected=True, test_id="tv-test-41", test="11:59:00")
         p.render()
         self.assertNotIn("รับ TEST รอบนี้แล้ว", p.proof.text())
         p.state.update(test_id=p.test_id)
@@ -188,6 +251,7 @@ class PanelTest(unittest.TestCase):
         self.reply("switch_account", "ok")
         self.reply("status", dict(identity="new", real=False, issue="", mode="stopped", account="new",
                                   health="offline", stop_set=True, configured=True, bound=True,
+                                  progress=dict(fresh=["system","price"], count=4, tested=True),
                                   counts="", events=[], last="", test="", clock=[1,"ok"]))
         self.assertFalse(p.start.isEnabled())
         p.bind.click()

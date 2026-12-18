@@ -14,6 +14,7 @@ if os.environ.get("NONG_ZUUS_MAC") == "1":
     from wine_controls import Desktop
 else:
     from pywinauto import Desktop
+import mt5_labels as labels
 from demo_target import SERVER, SYMBOL, local_target
 
 FIELD_IDS = {"symbol": 10325, "lots": 10333, "sl": 10334, "tp": 10336}
@@ -184,6 +185,18 @@ def check_available(broker):
                "existing GOLD position/order or query failed")
 
 
+def checked_button(dialog, parent, cid):
+    # Resolve by native ID first. Require the exact command for that ID, then
+    # retain the actual caption for comparison immediately before dispatch.
+    button = dialog.child_window(auto_id=str(cid), control_type="Button", visible_only=True).wrapper_object()
+    handle = button.handle
+    raw = win32gui.GetWindowText(handle)
+    ensure(win32gui.IsChild(parent, handle) and win32gui.GetDlgCtrlID(handle) == cid
+           and win32gui.GetClassName(handle).lower() == "button" and win32gui.IsWindowVisible(handle)
+           and labels.button_caption(cid, raw), f"ชื่อหรือรหัสปุ่ม MT5 ไม่ตรงกัน ({cid})")
+    return button, raw
+
+
 class OrderForm:
     symbol = SYMBOL
 
@@ -191,7 +204,8 @@ class OrderForm:
         self.symbol = local_target().symbol
         info = mt5.symbol_info(self.symbol)
         ensure(info and info.description, "missing order symbol description")
-        self.order_title = f"Order: {self.symbol} - {info.description}"
+        self.order_suffix = f"{self.symbol} - {info.description}"
+        self.order_title = None
         deadline = time.monotonic() + 3
         while True:
             heads = [h for h in windows() if win32gui.GetClassName(h) == "MetaQuotes::MetaTrader::5.00"
@@ -216,8 +230,22 @@ class OrderForm:
     def correct_title(hwnd):
         title = win32gui.GetWindowText(hwnd)
         target = local_target()
-        label = "Real Account" if target.account_type == "real" else "Demo Account"
-        return title.startswith(f"{target.login} - {target.server}: {label} - Hedge - ") and f" - [{target.symbol}," in title
+        if f" - [{target.symbol}," not in title:
+            return False
+        match = labels.ACCOUNT.match(title)
+        if (match and int(match[1]) == target.login and match[2] == target.server
+                and labels.KINDS[match[3]] == target.account_type and labels.hedge(title[match.end():])):
+            if os.environ.get("NONG_ZUUS_MAC") != "1" or (
+                    match[3] in ("Demo Account", "Real Account") and title[match.end():].startswith("Hedge - ")):
+                return True
+        if os.environ.get("NONG_ZUUS_MAC") == "1":
+            from mac_accounts import verified_title, api_identity
+            proof = verified_title(target.terminal, hwnd, title)
+            if proof and proof.identity == target.identity:
+                current, account = api_identity(target.terminal)
+                return bool(current == proof and account.trade_allowed
+                            and account.margin_mode == mt5.ACCOUNT_MARGIN_MODE_RETAIL_HEDGING)
+        return False
 
     def dialogs(self):
         return [h for h in windows() if h != self.main and owner_pid(h) == self.pid
@@ -240,7 +268,10 @@ class OrderForm:
 
     def open(self):
         self.prepare_window()
-        toolbar = Desktop(backend="uia").window(handle=self.main).descendants(title="New Order", control_type="MenuItem")
+        frame = Desktop(backend="uia").window(handle=self.main)
+        toolbar = frame.descendants(title="New Order", control_type="MenuItem")
+        if not toolbar and os.environ.get("NONG_ZUUS_MAC") != "1":
+            toolbar = frame.descendants(title="คำสั่งใหม่", control_type="MenuItem")
         if toolbar:
             ensure(len(toolbar) == 1 and toolbar[0].is_enabled(), "New Order control ambiguous or disabled")
             toolbar[0].invoke()
@@ -251,17 +282,21 @@ class OrderForm:
         while time.monotonic() < deadline:
             modals = self.dialogs()
             if modals:
-                ensure(len(modals) == 1 and win32gui.GetWindowText(modals[0]) == self.order_title
+                caption = win32gui.GetWindowText(modals[0])
+                ensure(len(modals) == 1 and labels.order_caption(caption, self.order_suffix)
                        and win32gui.GetWindow(modals[0], win32con.GW_OWNER) == self.main,
                        "unexpected order dialog")
+                self.order_title = caption
                 self.dialog = modals[0]
                 break
             time.sleep(0.08)
         ensure(self.dialog, "New Order did not open")
         dlg = Desktop(backend="uia").window(handle=self.dialog)
-        market = dlg.child_window(auto_id="11116", control_type="Button", title="Market Execution")
-        if market.exists(timeout=0.2) and not dlg.child_window(auto_id="10408", title="Buy by Market", visible_only=True).exists(timeout=0.2):
-            market.wrapper_object().invoke()
+        market = dlg.child_window(auto_id="11116", control_type="Button", visible_only=True)
+        if market.exists(timeout=0.2) and not dlg.child_window(
+                auto_id="10408", control_type="Button", visible_only=True).exists(timeout=0.2):
+            tab, _ = checked_button(dlg, self.dialog, 11116)
+            tab.invoke()
         for name, cid in FIELD_IDS.items():
             self.controls[name] = dlg.child_window(auto_id=str(cid), control_type="Edit").wrapper_object()
         self.controls["tag"] = dlg.child_window(auto_id="10339", control_type="ComboBox").child_window(
@@ -269,9 +304,9 @@ class OrderForm:
         self.summaries = {name: dlg.child_window(auto_id=str(cid), control_type="Text").wrapper_object()
                           for name, cid in (("lots", 10881), ("sl", 11138), ("tp", 11139))}
         self.buttons = {}
-        for side, cid, label in (("BUY", 10408, "Buy by Market"), ("SELL", 10409, "Sell by Market")):
-            b = dlg.child_window(auto_id=str(cid), control_type="Button", title=label).wrapper_object()
-            self.buttons[side] = (b.handle, cid, label)
+        for side, cid in (("BUY", 10408), ("SELL", 10409)):
+            button, caption = checked_button(dlg, self.dialog, cid)
+            self.buttons[side] = (button.handle, cid, caption)
         self.original = {k: self.controls[k].get_value() for k in ("lots", "sl", "tp", "tag")}
 
     def guard(self):
@@ -323,10 +358,8 @@ class OrderForm:
         deadline = time.monotonic() + 2
         while True:
             volume = summary_volume(self.summaries["lots"].window_text(), self.symbol)
-            readings = [re.match(r"^([\d, ]+)\s+points?\b", self.summaries[k].window_text().strip())
-                        for k in ("sl", "tp")]
-            if volume == units and all(readings):
-                points = [int(r[1].replace(",", "").replace(" ", "")) for r in readings]
+            points = [labels.points(self.summaries[k].window_text()) for k in ("sl", "tp")]
+            if volume == units and all(points):
                 if min(points) > 0 and abs(sum(points) - span) <= 2:
                     return
             if time.monotonic() >= deadline:
@@ -355,17 +388,19 @@ class OrderForm:
                 def collect(hwnd, _):
                     cid = win32gui.GetDlgCtrlID(hwnd)
                     if cid in (10415, 10411, 10396, 10394) and win32gui.IsWindowVisible(hwnd):
+                        ensure(cid not in controls, "ambiguous confirmation control")
                         controls[cid] = hwnd
                     return True
                 win32gui.EnumChildWindows(self.dialog, collect, None)
                 # Pending confirmations use a different pair of controls in MT5 on Wine.
-                pair = (10396, 10394) if 10396 in controls and 10415 not in controls else (10415, 10411)
+                ensure(not (10396 in controls and 10415 in controls), "ambiguous confirmation status")
+                pair = (10396, 10394) if 10396 in controls else (10415, 10411)
                 status, ok = map(controls.get, pair)
                 if status and ok and win32gui.GetClassName(status).lower() == "static":
                     lines = win32gui.GetWindowText(status).strip().splitlines()
-                    if (len(lines) >= 2 and lines[0].startswith(f"#{order_ticket} ") and lines[-1].strip() == "Done"
+                    if (len(lines) >= 2 and lines[0].startswith(f"#{order_ticket} ") and lines[-1].strip() in labels.DONE
                             and win32gui.GetClassName(ok).lower() == "button"
-                            and win32gui.GetWindowText(ok).replace("&", "") == "OK" and win32gui.IsWindowEnabled(ok)):
+                            and win32gui.GetWindowText(ok).replace("&", "") in labels.OK and win32gui.IsWindowEnabled(ok)):
                         win32gui.SendMessageTimeout(ok, win32con.BM_CLICK, 0, 0, win32con.SMTO_ABORTIFHUNG, 1000)
                         acknowledged = True
             ensure(time.monotonic() < deadline, "confirmation dialog is still open")

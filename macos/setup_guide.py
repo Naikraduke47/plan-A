@@ -46,35 +46,63 @@ class Guide(QWidget):
         self.history = []
         self.key = self.identity = ""
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(17, 13, 17, 12)
+        layout.setSpacing(3)
+        self.intro = QLabel("เริ่มใช้งานบัญชีทดลอง")
+        self.intro.setStyleSheet("font-size:18px; font-weight:600;")
+        layout.addWidget(self.intro)
+        self.summary = QLabel()
+        self.summary.setWordWrap(True)
+        self.summary.setStyleSheet("color:#52707a; font-size:13px; padding-bottom:5px;")
+        layout.addWidget(self.summary)
         self.steps = [
-            ("1  ตรวจระบบและเวลา", "checked", self.inspect),
-            ("2  เปิด MT5 และผูกเดโม", "bound", self.account),
-            ("3  ตรวจบัญชีและราคา GOLD", "price", self.inspect),
-            ("4  ซ้อมกรอกฟอร์ม", "forms", self.account),
-            ("5  ตั้งค่า ngrok", "ngrok", self.tv),
-            ("6  รับและตรวจ TEST", "test", self.tv),
-            ("7  ทดลอง BUY 0.01", "demo", self.tv)]
-        for name, _, callback in self.steps:
-            bar = QHBoxLayout()
+            ("ตรวจระบบและเวลา", "system", self.inspect),
+            ("เลือกบัญชีทดลองใน MT5", "bound", self.account),
+            ("ตรวจบัญชีและราคาทองคำ", "price", self.inspect),
+            ("ซ้อมกรอกคำสั่งโดยไม่ส่ง", "forms", self.practice),
+            ("เชื่อมต่อ TradingView", "connected", self.tv),
+            ("ทดสอบรับข้อความ", "test", self.tv),
+            ("ทดลองซื้อ 0.01 ล็อตในเดโม", "demo", self.tv)]
+        self.rows = []
+        self.numbers = []
+        for i, (name, _, callback) in enumerate(self.steps,1):
+            row = QWidget()
+            bar = QHBoxLayout(row)
+            bar.setContentsMargins(0, 1, 0, 1)
+            number = QLabel(str(i))
+            number.setAlignment(Qt.AlignCenter)
+            number.setFixedSize(25,25)
+            self.numbers.append(number)
+            bar.addWidget(number)
             button = QPushButton(name)
-            button.setStyleSheet("text-align:left; padding-left:12px")
+            button.setObjectName("step")
             button.clicked.connect(callback)
-            status = QLabel("รอ")
+            status = QLabel()
             bar.addWidget(button, 1)
             bar.addWidget(status)
+            arrow = QLabel("›")
+            arrow.setStyleSheet("color:#769299; font-size:19px; padding:0 4px;")
+            bar.addWidget(arrow)
             self.history.append((button,status))
-            layout.addLayout(bar)
+            self.rows.append(row)
+            layout.addWidget(row)
         self.skip = QPushButton("ข้ามเดโมและกลับสถานะหยุด")
+        self.skip.setObjectName("link")
         self.skip.clicked.connect(self.skip_demo)
-        layout.addWidget(self.skip)
-        note = QLabel("เวลาที่แสดงเป็นประวัติเฉพาะรุ่นและบัญชีนี้ • ต้องส่ง TEST ใหม่ทุกครั้ง")
-        note.setWordWrap(True)
-        layout.addWidget(note)
+        layout.addWidget(self.skip, 0, Qt.AlignLeft)
+        self.caption = QLabel("เวลาที่แสดงเป็นประวัติของบัญชีนี้ ต้องส่งข้อความทดสอบใหม่ทุกครั้ง")
+        self.caption.setWordWrap(True)
+        self.caption.setStyleSheet("color:#607987; font-size:12px;")
+        layout.addWidget(self.caption)
         layout.addStretch()
         self.checked.connect(self.send_checks)
 
     def account(self):
         self.p.tabs.setCurrentWidget(self.p.account_page)
+
+    def practice(self):
+        self.account()
+        self.p.practice.setChecked(True)
 
     def tv(self):
         self.p.tabs.setCurrentWidget(self.p.tv_page)
@@ -106,6 +134,7 @@ class Guide(QWidget):
             p.render()
             return
         p.note.setText("ตรวจระบบเมื่อ " + stamp(result["checked"]))
+        p.tick()
         p.render()
         dialog = QDialog(p)
         dialog.setWindowTitle("ตรวจระบบ • " + stamp(result["checked"]))
@@ -120,6 +149,8 @@ class Guide(QWidget):
         table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         table.horizontalHeader().setSectionResizeMode(2,QHeaderView.Stretch)
         table.setEditTriggers(QTableWidget.NoEditTriggers)
+        table.setShowGrid(False)
+        table.setAlternatingRowColors(True)
         table.verticalHeader().hide()
         box.addWidget(table)
         for i, (name, level, detail, page) in enumerate(rows):
@@ -127,7 +158,9 @@ class Guide(QWidget):
                 item = QTableWidgetItem(t)
                 item.setToolTip(t)
                 table.setItem(i,j,item)
-            go = QPushButton("เปิด")
+            if level == "ผ่าน":
+                continue
+            go = QPushButton("ไปดู")
             go.clicked.connect(lambda _,dest=page: self.fix(dialog,dest))
             table.setCellWidget(i,3,go)
         table.verticalHeader().setDefaultSectionSize(40)
@@ -190,23 +223,71 @@ class Guide(QWidget):
         h = s.get("progress",{})
         times = h.get("times",{})
         available = bool(s) and p.phase in ("idle","record")
-        for (button, status), (_, key, _) in zip(self.history,self.steps):
+        real = bool(s.get("real"))
+        self.intro.setText("ใช้งานบัญชีจริง" if real else
+                           "เริ่มใช้งานบัญชีทดลอง" if s.get("identity") else "เตรียมความพร้อม")
+        self.summary.setText("การเริ่มบอทอาจส่งคำสั่งด้วยเงินจริง ต้องยืนยันด้วยตัวเองทุกครั้ง" if real else
+                             "น้องซุสรับสัญญาณจาก TradingView แล้วส่งคำสั่งผ่าน MT5 เมื่อคุณเริ่มบอท")
+        self.caption.setVisible(True)
+        self.caption.setText("ผล TEST ครั้งก่อนเป็นประวัติเท่านั้น • ทดสอบเดโมแต่ละรอบต้องรับ TEST ใหม่" if not real
+                             else "ตรวจระบบและ TEST สำหรับบัญชีนี้ • ซ้อมคำสั่งได้เฉพาะบัญชีทดลอง")
+        clock_ok = bool(s.get("clock") and s["clock"][0] == 1)
+        verified = bool(s.get("identity") and not s.get("issue") and not p.check_required)
+        current_test = bool(verified and p.phase == "record" and p.test_id and p.test_id == s.get("test_id")
+                            and s.get("test") and s.get("connected"))
+        fresh = h.get("fresh", ())
+        self.skip.setVisible(bool(not real and s.get("identity") and (p.phase == "record" or not times.get("demo") and not times.get("skip"))))
+        self.history[1][0].setText("เลือกบัญชีทดลองใน MT5" if not real and s.get("identity") else "เลือกบัญชีใน MT5")
+        for i, ((button, status), (_, key, _)) in enumerate(zip(self.history,self.steps)):
+            self.rows[i].setVisible(not real or key not in ("forms","demo"))
             button.setEnabled(available)
-            text = stamp(times.get(key))
-            if key == "forms":
+            skipped = key == "demo" and times.get("skip",0) > times.get("demo",0)
+            done = False
+            text = ""
+            if key == "system":
+                done = verified and clock_ok and "system" in fresh
+                if s.get("clock") and s["clock"][0] != 1:
+                    text = "ตรวจเวลา"
+                elif times.get("checked") and not done:
+                    text = "ตรวจอีกครั้ง"
+            elif key == "bound":
+                done = verified and s.get("bound")
+            elif key == "price":
+                done = verified and clock_ok and "price" in fresh
+            elif key == "forms":
+                done = verified and h.get("count") == 4
                 text = f"{h.get('count',0)}/4 ใน 24 ชม."
-            if key == "demo" and times.get("skip",0) > times.get("demo",0):
-                text = "ข้าม • " + stamp(times["skip"])
+            elif key == "connected":
+                done = bool(s.get("connected") and s.get("configured"))
+                text = "เชื่อมแล้ว" if done else "ปิดอยู่" if s.get("configured") else "รอตั้งค่า"
+            elif key == "test":
+                done = current_test
+                if current_test:
+                    text = "รับรอบนี้แล้ว"
+                elif p.phase == "record":
+                    text = "รอ TEST รอบนี้"
+                elif times.get(key):
+                    text = ("ครั้งก่อน " if h.get("tested") else "ต้องทดสอบใหม่ • ") + stamp(times[key])
+            elif key == "demo":
+                text = ("ข้าม • " + stamp(times["skip"]) if skipped else
+                        "เคยผ่าน " + stamp(times[key]) if times.get(key) else "เลือกทำได้")
+            if done and not text and times.get(key):
+                text = stamp(times[key])
             status.setText(text)
+            status.setStyleSheet("font-size:13px; color:" + ("#087968" if done else "#647b88"))
+            self.numbers[i].setText("✓" if done else str(i+1 if not real or i<3 else i))
+            self.numbers[i].setStyleSheet("border-radius:12px; font-size:13px; font-weight:600;" +
+                ("color:#086d60; background:#dff4ee;" if done else "color:#506a76; background:#edf3f5;"))
         self.skip.setEnabled(bool(available and s.get("identity") and not s.get("real")))
         p.inspect_button.setEnabled(available)
         for button, form in zip(p.forms, FORMS):
-            button.setText(form + (" ✓" if form in h.get("fresh",[]) else ""))
+            thai = {"BUY":"ซื้อ", "SELL":"ขาย", "BUY STOP":"รอซื้อ", "SELL STOP":"รอขาย"}
+            button.setText(thai[form] + (" ✓" if form in h.get("fresh",[]) else ""))
             button.setToolTip(stamp(times.get(form)))
             button.setEnabled(p.preview.isEnabled())
         p.preview.setText(f"ซ้อม 4 ฟอร์ม ({h.get('count',0)}/4)")
         p.demo_start.setEnabled(bool(p.phase=="record" and s.get("test") and p.test_id
-                                     and s.get("test_id")==p.test_id and not s.get("real")
+                                     and current_test and clock_ok and "system" in fresh and h.get("tested") and not s.get("real")
                                      and not s.get("issue") and h.get("count")==4))
         d = s.get("demo") or {}
         phase = d.get("phase") if p.phase=="demo" and self.key and d.get("key")==self.key else None

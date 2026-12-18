@@ -1,5 +1,6 @@
 """Wine-side setup operations. Return fixed descriptions, never terminal data."""
 from contextlib import redirect_stdout
+import hashlib
 import io
 import os
 import sys
@@ -10,16 +11,35 @@ import receiver
 from mt5_accounts import configured_target, terminal_windows
 from self_service import FORMS, Progress, stopped, terminal_checks, failure
 from mt5_screen import ensure, mt5
-from releases import VERSION
+from updates import VERSION
 
 
 class History(Progress):
+    version = VERSION
     keys = (*Progress.keys, "bound", "price", "ngrok", "checked", "connected")
+
+
+def test_proof(state, identity):
+    # This is evidence of a previous connectivity test, never a reusable
+    # TradingView ID, order permission, or consent for a supervised demo.
+    if not identity:
+        return None
+    try:
+        url = (state / "webhook-url.txt").read_bytes()
+        route = (state / "route.key").read_bytes()
+    except OSError:
+        return None
+    if not url or not route:
+        return None
+    scope = hashlib.sha256(b"mac-test-v1\0" + identity.encode() + b"\0" + url + b"\0" + route)
+    return History(state, scope.hexdigest())
 
 
 def progress(state, identity):
     h = History(state, identity)
+    proof = test_proof(state, identity)
     return dict(times=h.times, fresh=[key for key in h.keys if h.recent(key)],
+                tested=bool(proof and proof.times.get("test")),
                 count=sum(h.recent(f) for f in FORMS), version=VERSION)
 
 
@@ -51,11 +71,12 @@ def diagnose(state, identity, native, probe_ok):
         except Exception:
             pass
     live, flat, api = read or (False, False, False)
-    add("MT5", read is not None, "CastleMarket • Hedging • GOLD", "ตรวจล็อกอิน ภาษาอังกฤษ กราฟ และสิทธิ์เทรด", "account")
+    add("MT5", read is not None, "CastleMarket • Hedging • GOLD", "ตรวจบัญชี กราฟ GOLD และสิทธิ์เทรด", "account")
     add("สถานะบอท", s.mode=="stopped" and s.stop_set and not s.details.get("management_review"),
         "หยุดอยู่", "หยุดบอทและตรวจผลค้างใน MT5", "account")
     add("ราคา GOLD", live, "ได้รับ Bid/Ask ใหม่", "รอตลาดเปิดและราคาใหม่", "account", True)
-    add("เดโม", flat, "ว่างทุกสัญลักษณ์", "ใช้เดโมว่างเพื่อซ้อมเท่านั้น", "forms", True)
+    if not s.terminal.real:
+        add("เดโม", flat, "ว่างทุกสัญลักษณ์", "ใช้เดโมว่างเพื่อซ้อมเท่านั้น", "forms", True)
     add("จัดการไม้", api, "อนุญาต API", "เสริมเท่านั้น • จัดการเองได้", "account", True)
     add("ngrok", native.get("ngrok"), "ติดตั้งแล้ว", "ซ่อมด้วยตัวติดตั้ง Mac", "update")
     add("โทเคน", native.get("token"), "พบการตั้งค่า", "ตั้งค่า ngrok ใน Keychain", "tv", True)
@@ -70,11 +91,14 @@ def diagnose(state, identity, native, probe_ok):
     after = bot_status.inspect_state(state)
     ensure(after.terminal.identity == identity and after.health == s.health and after.mode == s.mode,
            "สถานะเปลี่ยน กดตรวจระบบอีกครั้ง")
-    success = [k for k, ok in (("checked",True),("bound",bool(identity) and not s.terminal.issue),("price",live),
-               ("ngrok", native.get("token") and native.get("ngrok")), ("connected",linked=="ready"),
-               ("system",live and clock and wine and native.get("mac") and native.get("ngrok")
-                and native.get("token") and native.get("version")==VERSION)) if ok]
-    History(state, identity).save(success, ("system","price","ngrok","connected"))
+    system_ok = (live and clock and wine and native.get("mac") and native.get("ngrok")
+                 and native.get("version") == VERSION and not s.terminal.issue
+                 and s.mode == "stopped" and s.stop_set and not s.details.get("management_review"))
+    success = [k for k, ok in (("checked", True), ("bound", bool(identity) and not s.terminal.issue),
+               ("price", live), ("ngrok", native.get("token") and native.get("ngrok")),
+               ("connected", linked == "ready"), ("system", system_ok)) if ok]
+    if identity and not History(state, identity).save(success, ("system", "price", "ngrok", "connected")):
+        raise ValueError("บันทึกผลไม่ได้ ตรวจพื้นที่ว่างและสิทธิ์เขียนไฟล์")
     return dict(rows=rows, checked=time.time(), identity=identity)
 
 
@@ -120,6 +144,9 @@ def demo_chart(state, identity):
 
 def prestart(state, identity, health, demo=False):
     s = guard(state, identity, health, demo)
+    from readiness import next_step
+    action = next_step(progress(state, identity), s.terminal.real, s.configured)
+    ensure(not action, action[0] if action else "")
     ensure(bot_status.clock_status()[0] == 1, "ตรวจเวลา Mac อีกครั้ง")
     live, flat, _ = terminal_checks(state, s)
     ensure(live, "รอราคา GOLD ใหม่แล้วตรวจอีกครั้ง")

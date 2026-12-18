@@ -11,6 +11,25 @@ import json
 
 
 class StatusTest(TestCase):
+    def test_thai_windows_titles_and_mismatches(self):
+        import os
+        from demo_target import DemoTarget
+        from mt5_screen import OrderForm
+        target = DemoTarget(1234, Path("terminal64.exe"))
+        with patch.dict(os.environ, NONG_ZUUS_MAC="0"), \
+                patch("first_run_ui.terminal_windows", return_value={target.terminal: 99}), \
+                patch("mt5_screen.local_target", return_value=target), \
+                patch("win32gui.GetWindowText") as title:
+            text = "1234 - CastleMarket-Server: บัญชีทดลอง - Hedge - Broker - [GOLD,M3]"
+            title.return_value = text
+            self.assertTrue(OrderForm.correct_title(99))
+            self.assertEqual(status.mt5_status(target, target.identity).issue, "")
+            for old, new in (("ทดลอง", "จริง"), ("ทดลอง", "อื่น"), ("Hedge", "Netting"),
+                             ("GOLD", "SILVER"), ("CastleMarket", "Other"), ("1234", "12345")):
+                title.return_value = text.replace(old, new)
+                self.assertFalse(OrderForm.correct_title(99))
+                self.assertTrue(status.mt5_status(target, target.identity).issue)
+
     def test_account_status_compares_full_login_server_and_kind_without_writing(self):
         from demo_target import DemoTarget
         target = DemoTarget(1234, Path("terminal64.exe"))

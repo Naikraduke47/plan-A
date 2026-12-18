@@ -1,6 +1,8 @@
 ติดตั้ง Mac.command
 ถอนการติดตั้ง Mac.command
 macos/README.md
+macos/VERSION
+macos/REVISION
 macos/NongZuus.icns
 macos/account_table.py
 macos/bridge.py
@@ -13,6 +15,7 @@ macos/mac_service.py
 macos/panel.py
 macos/payload.txt
 macos/requirements.txt
+macos/readiness.py
 macos/runtime.py
 macos/setup.py
 macos/setup_guide.py
@@ -39,6 +42,7 @@ mt5-screen-trader/first_run.py
 mt5-screen-trader/first_run_ui.py
 mt5-screen-trader/guided_setup.py
 mt5-screen-trader/mt5_accounts.py
+mt5-screen-trader/mt5_labels.py
 mt5-screen-trader/mt5_screen.py
 mt5-screen-trader/mt5_worker.py
 mt5-screen-trader/ngrok-record-only.yml

@@ -8,6 +8,7 @@ import win32event
 import win32gui as gui
 from pywinauto.controls.common_controls import ListViewWrapper
 
+import mt5_labels as ui
 from demo_target import SERVER, SYMBOL, local_target
 from mt5_screen import OrderForm, dec, ensure, mt5, owner_pid
 
@@ -21,21 +22,20 @@ def visible(parent, cls):
 def trade_table(form, count):
     form.prepare_window()
     tables = [h for h in visible(form.main, "SysListView32") if gui.GetDlgCtrlID(h) == 10328
-              and gui.GetWindowText(gui.GetParent(h)) == "Toolbox" and owner_pid(h) == form.pid]
+              and gui.GetWindowText(gui.GetParent(h)) in ui.TOOLBOX and owner_pid(h) == form.pid]
     ensure(len(tables) == 1, "open Toolbox Trade tab")
     table = tables[0]
     tabs = visible(gui.GetParent(table), "SysTabControl32")
     ensure(len(tabs) == 1 and gui.SendMessage(tabs[0], 0x130B, 0, 0) == 0, "select Trade tab")
     view = ListViewWrapper(table)
     col = view.get_column(0)
-    ensure(view.item_count() == count and col.get("order") == 0 and col.get("text") == "Symbol"
+    ensure(view.item_count() == count and col.get("order") == 0 and col.get("text") in ("Symbol", "สัญลักษณ์")
            and col.get("width", 0) > 50, "Trade rows or layout changed")
     return view
 
 
 def matches_close(caption, ticket):
-    return bool(re.fullmatch(rf"Close\s+#{ticket}\s+BUY\s+0\.01\s+GOLD\b.*\bby Market",
-                             caption.replace("&", "").strip(), re.I))
+    return ui.close_caption(caption, ticket, "BUY", "0.01")
 
 
 def check_position(broker, signal, original, interrupted):

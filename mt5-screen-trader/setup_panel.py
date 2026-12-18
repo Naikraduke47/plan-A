@@ -54,7 +54,7 @@ def probe_text(test_id):
 
 def account_controls(snapshot):
     if snapshot.rows.get("บัญชีที่ตั้งไว้", (None,))[0] == 0:
-        return ("ครั้งแรกให้ล็อกอินเดโม CastleMarket-Server แบบ Hedging เปิดกราฟ GOLD และใช้เมนูภาษาอังกฤษ",
+        return ("ครั้งแรกให้ล็อกอินเดโม CastleMarket-Server แบบ Hedging เปิดกราฟ GOLD และใช้เมนูไทยหรืออังกฤษ",
                 "เปิด MT5 / เชื่อมเดโมครั้งแรก", "setup", "ยังไม่มี MT5 • เปิดหน้าดาวน์โหลด", "mt5")
     return ("เลือกบัญชีด้านล่างเพื่อสลับใน MT5 ตัวเดิม",
             "ตรวจสอบบัญชี MT5", "account", "เปิด MT5", "open_mt5")

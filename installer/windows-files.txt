@@ -1,7 +1,7 @@
 activity.py agent_demo.py bot-control.ps1 bot_status.py windows_demo.py uninstall.ps1
 check_demo.py demo_pending_once.py demo_target.py desktop_panel.py
 enable-planb-check.ps1 entry_price.py first_run.py first_run_ui.py
-install-agent.ps1 link-ngrok-private.ps1 mt5_accounts.py mt5_screen.py mt5_worker.py
+install-agent.ps1 link-ngrok-private.ps1 mt5_accounts.py mt5_labels.py mt5_screen.py mt5_worker.py
 order_management.py panel_state.py planb_actions.py planb_demo_check.py
 planb_order_once.py planb_pending.py planb.py planb_rehearsal.py
 preview_orders.py receiver.py releases.py session_confirmation.py

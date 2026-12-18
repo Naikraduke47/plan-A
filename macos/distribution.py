@@ -17,14 +17,14 @@ LEGACY_LAUNCHERS = ("Setup Bot.command", "Uninstall Bot.command")
 def payload(source):
     names = (source / "macos/payload.txt").read_text(encoding="utf-8").splitlines()
     required = {*LAUNCHERS, "macos/payload.txt", "macos/" + ICON,
-                "macos/requirements.txt", "macos/README.md", "mt5-screen-trader/VERSION",
+                "macos/requirements.txt", "macos/README.md", "macos/VERSION", "macos/REVISION", "mt5-screen-trader/VERSION",
                 "mt5-screen-trader/ngrok-record-only.yml", "mt5-screen-trader/demo-target.example.json",
                 "mt5-screen-trader/TradingView-test.json"}
     required.update("macos/" + name + ".py" for name in
-                    ("bridge", "install", "panel", "runtime", "setup", "setup_guide", "mac_accounts",
+                    ("bridge", "install", "panel", "readiness", "runtime", "setup", "setup_guide", "mac_accounts",
                      "wine_profile", "account_table", "uninstall", "timed_demo", "distribution", "mac_service"))
     required.update("mt5-screen-trader/" + name + ".py" for name in
-                    ("agent_demo", "mt5_accounts", "mt5_worker", "self_service", "entry_price", "panel_state"))
+                    ("agent_demo", "mt5_accounts", "mt5_labels", "mt5_worker", "self_service", "entry_price", "panel_state"))
     if not required.issubset(names) or len(names) != len(set(names)):
         raise ValueError("incomplete payload")
     for name in names:
@@ -38,6 +38,19 @@ def payload(source):
             if not script.startswith(b"#!/bin/zsh\n") or b"\r" in script:
                 raise ValueError("invalid Mac launcher: " + name)
     return names
+
+
+def revision(source):
+    value = (source / "macos/REVISION").read_text(encoding="ascii").strip()
+    return value[:12] if re.fullmatch(r"[0-9a-f]{40}", value) else "source"
+
+
+def build_id(source):
+    # Compare source and packaged code independently of the Git revision stamp.
+    h = hashlib.sha256()
+    for name in sorted(set(payload(source)) - {"macos/REVISION"}):
+        h.update(name.encode("utf-8") + b"\0" + bytes.fromhex(digest(source / name)))
+    return h.hexdigest()[:12]
 
 
 def copy_payload(source, target):

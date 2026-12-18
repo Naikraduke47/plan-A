@@ -89,6 +89,63 @@ class Accounts(TestCase):
             with patch.object(ac, "terminal_windows", return_value=windows), self.assertRaises(ac.AccountError):
                 ac.discover(self.state)
 
+    def test_thai_and_unlabelled_require_explicit_matching_proof(self):
+        import bot_status
+        import mt5_screen
+        self.enterContext(patch.dict(os.environ, NONG_ZUUS_MAC="1"))
+        self.enterContext(patch.object(ac, "_proof", None))
+        self.enterContext(patch("first_run_ui.terminal_windows", return_value={self.path:11}))
+        self.enterContext(patch.object(ac.win32process, "GetWindowThreadProcessId", return_value=(1,13)))
+        self.status.side_effect = lambda _: Snapshot("stopped", TerminalStatus(ac.VERIFY), {}, stop_set=True)
+        self.screen.side_effect = bot_status.mt5_status
+        for caption, kind in [(" - Hedge", "real"), (": บัญชีจริง - เฮดจ์", "real"),
+                              (": บัญชีทดลอง - Hedge", "demo")]:
+            target = replace(self.b, account_type=kind)
+            data = self.details()
+            data.login = target.login
+            if kind == "real":
+                data.trade_mode = ac.mt5.ACCOUNT_TRADE_MODE_REAL
+            self.account.side_effect = lambda: data
+            title = f"{target.login} - {SERVER}{caption} - Example - [GOLD,M3]"
+            with patch("win32gui.GetWindowText", return_value=title), patch.object(mt5_screen, "local_target", return_value=target):
+                self.assertEqual(bot_status.mt5_status(target).issue, ac.VERIFY)
+                self.assertFalse(mt5_screen.OrderForm.correct_title(11))
+                self.assertEqual(ac.verify_active(self.state), target.identity)
+                self.assertEqual(ac.discover(self.state).identity, target.identity)
+                self.assertEqual(bot_status.mt5_status(target).real, kind == "real")
+                self.assertTrue(mt5_screen.OrderForm.correct_title(11))
+                data.login = self.a.login
+                self.assertFalse(mt5_screen.OrderForm.correct_title(11))
+                self.assertFalse(ac.verified_title(self.path, 12, title))
+                self.assertFalse(ac.verified_title(self.path, 11, title))
+        self.login.assert_not_called()
+        self.assertEqual(self.saved.read_text(), self.original)
+
+    def test_thai_first_binding_must_be_verified_demo(self):
+        self.enterContext(patch.object(ac, "_proof", None))
+        self.enterContext(patch.object(ac.win32process, "GetWindowThreadProcessId", return_value=(1,13)))
+        title = f"{self.a.login} - {SERVER}: บัญชีทดลอง - Hedge - Broker - [GOLD,M3]"
+        with patch("win32gui.GetWindowText", return_value=title):
+            ac.confirm_first_demo(self.a, 11)
+            self.assertEqual(ac.verified_title(self.path, 11, title), self.a)
+            with self.assertRaises(ac.AccountError):
+                ac.confirm_first_demo(replace(self.a, account_type="real"), 11)
+        self.login.assert_not_called()
+        self.quit.assert_called_once()
+
+    def test_reject_mismatched_type_server_and_rights(self):
+        self.enterContext(patch.object(ac, "_proof", None))
+        for label, server, allowed in [("บัญชีจริง", SERVER, True), ("บัญชีทดลอง", SERVER, False),
+                                       ("บัญชีทดลอง", "Other", True)]:
+            title = f"{self.a.login} - {server}: {label} - Hedge - Example - [GOLD,M3]"
+            data = self.details()
+            data.trade_allowed = allowed
+            self.account.side_effect = lambda: data
+            with patch("win32gui.GetWindowText", return_value=title):
+                self.assertFalse(ac.attest(self.a, 11, 13))
+                self.assertIsNone(ac._proof)
+        self.login.assert_not_called()
+
     def test_round_trip_does_not_rebind_or_retry(self):
         for dest in (self.b, self.a):
             token = self.token()

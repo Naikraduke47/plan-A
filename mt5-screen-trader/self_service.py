@@ -32,10 +32,11 @@ def stamp(t):
 class Progress:
     """Display history only. Never restore a TEST ID, consent or trading session."""
     keys = STEPS
+    version = VERSION
 
     def __init__(self, state, identity):
         self.identity = identity
-        self.path = state.parent / "setup-history" / VERSION / (identity + ".json")
+        self.path = state.parent / "setup-history" / self.version / (identity + ".json")
         self.times = {}
         if re.fullmatch("[0-9a-f]{64}", identity):
             try:
@@ -150,7 +151,7 @@ def diagnostics(state, identity, test_id, since):
             pass
     live, flat, api = readings or (False, False, False)
     add("MT5", readings is not None, "CastleMarket-Server • Hedging • GOLD",
-        "เปิด MT5 ภาษาอังกฤษ ตรวจบัญชีและกราฟ GOLD", "account")
+        "เปิด MT5 ภาษาไทยหรืออังกฤษ ตรวจบัญชีและกราฟ GOLD", "account")
     add("ราคา GOLD", live, "ได้รับราคาใหม่", "รอราคาใหม่ ตรวจตลาดและเครือข่าย", "account", WAIT)
     add("ซ้อมฟอร์ม", flat, "เดโม ไม่มีไม้ทุกสัญลักษณ์",
         "ใช้เดโมว่างเท่านั้น ตรวจ Trade ใน MT5", "forms", WAIT)
@@ -186,7 +187,7 @@ def failure(line):
     ):
         if any(k in line.lower() for k in keys):
             return message
-    return "ตรวจกราฟ GOLD เมนูภาษาอังกฤษ และหน้าต่างคำสั่งใน MT5"
+    return "ตรวจกราฟ GOLD และหน้าต่างคำสั่งใน MT5"
 
 
 def stream(script, args):

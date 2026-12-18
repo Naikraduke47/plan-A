@@ -100,7 +100,7 @@ class SetupGuide:
         self.copy_buy.configure(state="disabled")
         self.cancel = self.button(f, "ยกเลิกระหว่างรอสัญญาณ", self.cancel_wait)
         self.cancel.configure(state="disabled")
-        self.line(f, "ใช้เดโมที่ผูกครั้งแรกและไม่มีไม้ค้าง เปิด Toolbox แท็บ Trade ใน MT5 ภาษาอังกฤษ "
+        self.line(f, "ใช้เดโมที่ผูกครั้งแรกและไม่มีไม้ค้าง เปิด Toolbox แท็บ Trade ใน MT5 ภาษาไทยหรืออังกฤษ "
                      "ตรวจว่ารหัส TEST ตรงกับ Alert Log และลบ Alert ชั่วคราวนั้นก่อน")
         self.start_button = self.button(f, "ยืนยันการทดสอบ BUY 0.01 หนึ่งไม้…", self.demo, True)
         self.line(f, "เมื่อพร้อม ให้คัดลอก BUY ไปสร้าง Price Alert ใหม่บน XAUUSD แบบ Once only "

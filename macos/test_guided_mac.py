@@ -279,6 +279,42 @@ class Guided(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"already used"):
             agent.run(probe,expected_identity=target.identity,guided=self.guided)
 
+    def test_test_receipt_scoped_to_installation_account_url_and_route(self):
+        self.state.mkdir()
+        route = self.state/"route.key"
+        url = self.state/"webhook-url.txt"
+        route.write_text("route-1")
+        url.write_text("https://one.invalid")
+        service.History(self.state,ID).save(("test",))
+        self.assertFalse(service.progress(self.state,ID)["tested"])
+        self.assertTrue(service.test_proof(self.state, ID).save(("test",)))
+        self.assertTrue(service.progress(self.state,ID)["tested"])
+        self.assertFalse(service.progress(self.state,"c"*64)["tested"])
+        url.write_text("https://two.invalid")
+        self.assertFalse(service.progress(self.state,ID)["tested"])
+        url.write_text("https://one.invalid")
+        route.write_text("route-2")
+        self.assertFalse(service.progress(self.state,ID)["tested"])
+
+    def test_daily_prestart_requires_proof_and_does_not_demand_real_rehearsal(self):
+        state = Obj(terminal=Obj(real=True), configured=True)
+        with patch.object(service,"guard",return_value=state), \
+                patch.object(service.bot_status,"clock_status",return_value=(1,"ok")), \
+                patch.object(service,"terminal_checks",return_value=(True,False,False)) as checks, \
+                patch.object(service,"progress",return_value=dict(fresh=["system"],tested=False,count=0)) as progress:
+            with self.assertRaisesRegex(ValueError,"TEST"):
+                service.prestart(self.state,ID,"record-only")
+            checks.assert_not_called()
+            progress.return_value["tested"] = True
+            service.prestart(self.state,ID,"record-only")
+            state.terminal.real = False
+            with self.assertRaisesRegex(ValueError,"4"):
+                service.prestart(self.state,ID,"record-only")
+            progress.return_value.update(fresh=[], count=4)
+            with self.assertRaisesRegex(ValueError,"ตรวจระบบ"):
+                service.prestart(self.state,ID,"record-only")
+            checks.assert_called_once()
+
     def test_diagnostics_split_api_flat_and_price_without_secrets(self):
         terminal=Obj(real=False,issue="",identity=ID,account="secret")
         s=Obj(mode="stopped",stop_set=True,health="offline",terminal=terminal,details={})
@@ -294,6 +330,11 @@ class Guided(unittest.TestCase):
         self.assertNotIn(ID,str(report["rows"]))
         self.assertNotIn("secret",str(report["rows"]))
         self.assertIn("system",service.progress(self.state,ID)["fresh"])
+        with patch("mac_service.bot_status.inspect_state",return_value=s), \
+                patch("mac_service.bot_status.clock_status",return_value=(2,"wrong")), \
+                patch("mac_service.terminal_checks",return_value=(True,False,False)):
+            service.diagnose(self.state,ID,data,False)
+        self.assertNotIn("system",service.progress(self.state,ID)["fresh"])
 
     def test_mac_clock_valid_echo_wrong_echo_and_delay(self):
         import wine_clock
