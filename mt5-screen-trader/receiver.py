@@ -167,10 +167,10 @@ def receiver_public_url():
     return urls.pop().rstrip("/")
 
 
-def verify_public_health(public_url, mode="record-only"):
+def verify_public_health(public_url, mode="record-only", *, timeout=8):
     health_url = public_url + "/healthz"
     try:
-        with urlopen(health_url, timeout=8) as response:
+        with urlopen(health_url, timeout=timeout) as response:
             health = json.load(response)
             if response.geturl() != health_url:
                 raise ValueError("Unexpected redirect")
@@ -193,10 +193,10 @@ def save_url(state, *, verify_https=False):
     print("Private URL saved on this PC:", path)
 
 
-def check_tunnel(state, mode="record-only"):
+def check_tunnel(state, mode="record-only", *, timeout=8):
     try:
         public_url = receiver_public_url()
-        verify_public_health(public_url, mode)
+        verify_public_health(public_url, mode, timeout=timeout)
     except (OSError, ValueError, RuntimeError, KeyError, TypeError):
         return "unavailable"
     try:

@@ -319,6 +319,7 @@ class Guide(QWidget):
             return
         texts = {"passed":"CLOSED • PASS 1/1 • ยืนยันปิดเดโม 0.01 ครบแล้ว",
                  "canceled":"ยกเลิกการรอแล้ว • ตรวจ Trade และ History ก่อนทำต่อ",
+                 "disconnected":"ตรวจ HTTPS ไม่ผ่านก่อนเปิดฟอร์ม • ไม่ได้ส่งไม้ ตรวจ Trade และ History ห้ามส่งซ้ำ",
                  "review":"ยังไม่ยืนยันผลเดโม • ตรวจ Trade และ History ทันที ห้ามส่งซ้ำ"}
         if result.get("phase") in texts:
             self.p.note.setText(texts[result["phase"]])

@@ -309,6 +309,24 @@ class Guided(unittest.TestCase):
         b.update_tunnel("unavailable")
         self.assertEqual(b.tunnel, "unavailable")
 
+    def test_signal_requires_fresh_https_and_stop_after_transient_fault(self):
+        b = object.__new__(bridge.Bridge)
+        b.tunnel = "retrying"
+        with patch("bridge.STOP") as stop, patch("bridge.receiver.check_tunnel") as check, patch("bridge.time.sleep"):
+            stop.is_file.return_value = True
+            self.assertFalse(b.demo_connected())
+            check.assert_not_called()
+            check.side_effect = ["unavailable","ready"]
+            self.assertTrue(b.demo_connected(on_signal=True))
+            check.side_effect = ["url-changed","ready"]
+            self.assertFalse(b.demo_connected(on_signal=True))
+            self.assertEqual(check.call_count,3)
+            check.side_effect = ["unavailable"] * 3
+            self.assertFalse(b.demo_connected(on_signal=True))
+            stop.is_file.side_effect = [True, False]
+            check.side_effect = ["ready"]
+            self.assertFalse(b.demo_connected(on_signal=True))
+
     def test_cli_probe_bound_to_pinned_demo_and_original_route(self):
         self.state.mkdir()
         stop = self.state / "mt5-worker.stop"
