@@ -60,6 +60,7 @@ class Notice(QLabel):
 
 class Panel(QWidget):
     verified = Signal(object, str, str)
+    health_result = Signal(object, str, bool)
     update_ready = Signal(str, object)
     downloaded = Signal(object)
 
@@ -287,6 +288,7 @@ class Panel(QWidget):
         self.proc = self.agent = self.awake = None
         self.state = {}
         self.verified.connect(self.link)
+        self.health_result.connect(self.reply_health)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
         self.timer.start(1000)
@@ -407,6 +409,21 @@ class Panel(QWidget):
             self.waiting = True
             self.send("status")
 
+    def check_health(self, nonce):
+        agent, address = self.agent, self.address
+        if agent is None or self.phase not in ("record", "demo"):
+            self.reply_health(agent, nonce, False)
+            return
+
+        def check():
+            self.health_result.emit(agent, nonce, tunnel.record_health(agent, address))
+
+        threading.Thread(target=check, daemon=True).start()
+
+    def reply_health(self, agent, nonce, ok):
+        if agent is self.agent and self.phase in ("record", "demo"):
+            self.send("record_health_reply", nonce=nonce, ok=bool(ok and agent and agent.poll() is None))
+
     def read(self):
         while self.proc.canReadLine():
             raw = bytes(self.proc.readLine())
@@ -417,6 +434,9 @@ class Panel(QWidget):
             if self.phase == "stopping":
                 continue
             action = msg["action"]
+            if action == "record_health":
+                self.check_health(msg["nonce"])
+                continue
             if action == "status":
                 self.waiting = False
                 self.last_response = time.time()

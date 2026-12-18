@@ -6,6 +6,21 @@ from runtime import wine_env
 
 
 class TunnelTests(TestCase):
+    @patch("tunnel.receiver.receiver_public_url", return_value="https://example.invalid")
+    @patch("tunnel.receiver.verify_public_health")
+    def test_native_record_health_matches_current_agent_and_url(self, check, url):
+        agent = Mock()
+        agent.poll.return_value = None
+        addr = url.return_value
+        check.side_effect = [RuntimeError(), None]
+        self.assertTrue(tunnel.record_health(agent, addr))
+        check.assert_called_with(addr, "record-only", timeout=3)
+        check.side_effect = None
+        url.side_effect = [addr, "https://changed.invalid"]
+        self.assertFalse(tunnel.record_health(agent, addr))
+        agent.poll.return_value = 1
+        self.assertFalse(tunnel.record_health(agent, addr))
+
     @patch("tunnel.socket.socket")
     @patch("tunnel.Keyring")
     @patch("tunnel.subprocess.Popen")

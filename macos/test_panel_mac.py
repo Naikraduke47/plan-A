@@ -28,6 +28,20 @@ class PanelTest(unittest.TestCase):
         p.waiting = False
         self.addCleanup(p.deleteLater)
 
+    def test_health_only_replies_for_panel_owned_receiver(self):
+        p = self.p
+        agent = Mock()
+        agent.poll.return_value = None
+        p.agent, p.phase = agent, "record"
+        p.reply_health(Mock(), "wrong", True)
+        p.send.assert_not_called()
+        p.reply_health(agent, "right", True)
+        p.send.assert_called_once_with("record_health_reply", nonce="right", ok=True)
+        agent.poll.return_value = 1
+        p.reply_health(agent, "dead", True)
+        p.send.assert_called_with("record_health_reply", nonce="dead", ok=False)
+        p.agent = None
+
     def test_no_green_check_for_failed_clock_ngrok_or_old_probe(self):
         p = self.p
         p.state.update(clock=[2,"เวลาไม่ตรง"], progress=dict(times={"checked":12,"ngrok":12,"test":12},

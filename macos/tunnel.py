@@ -54,3 +54,16 @@ def verify(process, mode="record-only", retries=20):
             pass
         time.sleep(0.5)
     raise RuntimeError("ตรวจ HTTPS ไม่ผ่าน กรุณาตรวจโทเคน ngrok และอินเทอร์เน็ต")
+
+
+def record_health(agent, address):
+    """Only the current panel-owned record-only endpoint, never a cached result."""
+    for _ in range(2):
+        try:
+            if agent.poll() is not None or receiver.receiver_public_url() != address:
+                return False
+            receiver.verify_public_health(address, "record-only", timeout=3)
+            return agent.poll() is None and receiver.receiver_public_url() == address
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+            continue
+    return False
