@@ -2,6 +2,7 @@
 from contextlib import redirect_stdout
 import io
 import math
+import re
 import secrets
 import threading
 import time
@@ -10,12 +11,15 @@ import agent_demo
 import demo_trade
 from demo_target import local_target
 from mt5_screen import dec, ensure, mt5
-from self_service import BUY_MESSAGE
 from mac_service import History as Progress
+
+BUY_MESSAGE = re.compile(r"BUY SIGNAL: \{\{ticker\}\}\nEntry: [0-9]+(?:\.[0-9]+)?\nSL: [0-9]+(?:\.[0-9]+)?\n"
+                         r"TP: [0-9]+(?:\.[0-9]+)?\nLot Size: 0\.01\nTest-ID: [0-9a-f]{32}\nSent-At: \{\{timenow\}\}")
 
 
 class TimedDemo:
     form = None
+    mt5_prices = True
 
     def __init__(self, state, identity, probe, *, connected=None):
         self.connected = connected

@@ -30,12 +30,13 @@ def fresh_levels(side, tick, gap, step):
     return (low, high) if side == "BUY" else (high, low)
 
 
-def alert_text(key, side, sl, tp, lots=DEFAULT_LOTS):
-    return (f"{side} SIGNAL: {{{{ticker}}}}\nEntry: {{{{close}}}}\nSL: {sl:f}\nTP: {tp:f}\nLot Size: {lots:f}\n"
+def alert_text(key, side, sl, tp, lots=DEFAULT_LOTS, *, entry=None):
+    price = "{{close}}" if entry is None else format(number(entry), "f")
+    return (f"{side} SIGNAL: {{{{ticker}}}}\nEntry: {price}\nSL: {sl:f}\nTP: {tp:f}\nLot Size: {lots:f}\n"
             f"Test-ID: {key}\nSent-At: {{{{timenow}}}}")
 
 
-def claim(journal, key, mode, opened, side, sl, tp, lots=DEFAULT_LOTS):
+def claim(journal, key, mode, opened, side, sl, tp, lots=DEFAULT_LOTS, *, entry=None):
     """Promote just this round's recorded receipt, without enabling the shared worker queue."""
     sid = "planb@" + key
     with closing(journal.connect()) as db:
@@ -52,7 +53,8 @@ def claim(journal, key, mode, opened, side, sl, tp, lots=DEFAULT_LOTS):
             if signal.sent < int(opened) or row["updated"] < opened:
                 raise ValueError("signal predates this round")
             if (signal.symbol != SYMBOL or signal.side != side or number(signal.lots) != lots
-                    or number(signal.sl) != sl or number(signal.tp) != tp or signal.entry is None):
+                    or number(signal.sl) != sl or number(signal.tp) != tp or signal.entry is None
+                    or (entry is not None and number(signal.entry) != number(entry))):
                 raise ValueError("alert differs from the approved side, lot or protective levels")
         except ValueError as exc:
             db.execute("UPDATE signals SET status='skipped',note=?,updated=? WHERE id=?",
@@ -115,12 +117,15 @@ def run_round(args, *, verify_exit=None):
             recover_rounds(journal, broker)
             if getattr(args, "guided", None):
                 args.guided.ready(broker)
+            entry = None
             if args.gap is not None:
                 tick = broker.quote(8, require_new=True)
                 info = mt5.symbol_info(broker.symbol)
                 if not info:
                     raise ValueError("missing GOLD specification")
                 args.sl, args.tp = fresh_levels(args.side, tick, args.gap, info.trade_tick_size)
+                if getattr(guided, "mt5_prices", False) is True:
+                    entry = number(tick.ask if args.side == "BUY" else tick.bid)
                 print(f"GOLD bid={tick.bid} ask={tick.ask}", flush=True)
             broker.validate(Signal("preflight", SYMBOL, args.side, time.time(), str(args.lots),
                                    str(args.sl), str(args.tp)), wait=5)
@@ -139,14 +144,14 @@ def run_round(args, *, verify_exit=None):
 
             print(f"{args.mode}: waiting up to {args.seconds}s for this one Price Alert "
                   f"(maximum adverse entry: {args.max_adverse_points} points).", flush=True)
-            message = alert_text(key, args.side, args.sl, args.tp, args.lots)
+            message = alert_text(key, args.side, args.sl, args.tp, args.lots, entry=entry)
             if guided and hasattr(guided, "publish"):
                 guided.publish(message)
             print(message, flush=True)
             while not interrupted() and time.monotonic() < deadline:
                 if args.mode == "demo":
                     clock.check(refresh=True)
-                signal = claim(journal, key, args.mode, opened, args.side, args.sl, args.tp, args.lots)
+                signal = claim(journal, key, args.mode, opened, args.side, args.sl, args.tp, args.lots, entry=entry)
                 if signal is not None:
                     if guided and hasattr(guided, "claim"):
                         try:

@@ -160,6 +160,33 @@ class PanelTest(unittest.TestCase):
         self.assertFalse(p.manage.isChecked())
         self.assertFalse(p.manage.isEnabled())
 
+    def test_copy_test_requires_quote_for_current_round(self):
+        import json
+        p = self.p
+        p.phase,p.test_id,p.link_identity = "record","current","key"
+        p.state.update(test_id=p.test_id, connected=True)
+        p.render()
+        data = dict(event="TEST",signal_id="current",sent_at="{{timenow}}",
+                    entry="3000.15",sl="2994.00",tp="3006.15")
+        with patch("panel.QApplication.clipboard") as clip:
+            p.message.click()
+            p.send.assert_called_once_with("quote_test",identity="key",test_id="current")
+            clip.return_value.setText.assert_not_called()
+            self.reply("quote_test",data)
+            self.assertEqual(json.loads(clip.return_value.setText.call_args.args[0]),data)
+            p.test_id = "next"
+            self.reply("quote_test",data)
+            clip.return_value.setText.assert_called_once()
+
+    def test_confirmation_failure_before_reservation_keeps_probe(self):
+        p = self.p
+        import time
+        p.phase,p.test_id="demo","current"
+        p.last = p.last_response = time.time()
+        self.reply("demo_once",{"pending": True})
+        self.assertEqual((p.phase,p.test_id),("record","current"))
+        self.assertFalse(p.buy_copy.isEnabled())
+
     def test_stale_test_and_wrong_identity(self):
         p = self.p
         p.phase = "record"

@@ -40,7 +40,8 @@ class LocalIngress(unittest.TestCase):
             self.assertFalse(service.status()["test"])
             req = Request(root + receiver.route(bridge.STATE),
                           json.dumps(dict(event="TEST", signal_id=test_id,
-                                          sent_at=datetime.now(timezone.utc).isoformat())).encode(),
+                                          sent_at=datetime.now(timezone.utc).isoformat(),
+                                          entry="3000.15",sl="2994.00",tp="3006.15")).encode(),
                           {"Content-Type":"application/json"})
             with self.assertRaises(HTTPError) as denied:
                 urlopen(req, timeout=3)

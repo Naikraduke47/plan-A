@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, build_opener, urlopen
 
 import planb
-from signals import Journal, Signal, SignalTimeError, check_signal_time
+from signals import Journal, Signal, SignalTimeError, check_signal_time, number
 
 STATE = Path(os.environ["LOCALAPPDATA"]) / "MT5ScreenTrader" / "receiver"
 PORT = 8765
@@ -46,7 +46,9 @@ class Probe:
 
     @classmethod
     def parse(cls, obj):
-        if set(obj) != {"event", "signal_id", "sent_at"}:
+        base = {"event", "signal_id", "sent_at"}
+        priced = set(obj) == base | {"entry", "sl", "tp"}
+        if obj.get("event") != "TEST" or (not priced and set(obj) != base):
             raise ValueError("expected event, signal_id, sent_at")
         if not isinstance(obj["signal_id"], str) or not re.fullmatch(r"[A-Za-z0-9_:/+.-]{1,160}", obj["signal_id"]):
             raise ValueError("invalid signal_id")
@@ -55,10 +57,24 @@ class Probe:
         stamp = datetime.fromisoformat(obj["sent_at"])
         if stamp.tzinfo is None:
             raise ValueError("sent_at needs a timezone")
+        if priced:
+            entry, sl, tp = (number(obj[k]) for k in ("entry","sl","tp"))
+            if not sl < entry < tp:
+                raise ValueError("invalid TEST levels")
+            return PricedProbe(obj["signal_id"], stamp.timestamp(),
+                               entry=str(entry), sl=str(sl), tp=str(tp))
         return cls(obj["signal_id"], stamp.timestamp())
 
     def fresh(self):
         check_signal_time(self.sent)
+
+
+@dataclass(frozen=True)
+class PricedProbe(Probe):
+    # Still a TEST, never a Signal. Keep prices for the operator's local log.
+    entry: str = ""
+    sl: str = ""
+    tp: str = ""
 
 
 def unique_keys(pairs):

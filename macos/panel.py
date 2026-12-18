@@ -224,7 +224,7 @@ class Panel(QWidget):
         tv.addWidget(self.proof)
         buttons(tv, ("copy", "คัดลอก Webhook", lambda: self.send("copy")),
                 ("message", "คัดลอกข้อความ TEST", self.copy_test), ("probe", "ตรวจผล TEST", self.check_test))
-        self.alert_tip = label("ตั้งแจ้งเตือนราคาเพียงครั้งเดียว (Once only) เลือกช่องทาง Webhook URL เท่านั้น",
+        self.alert_tip = label("ราคา Entry, TP และ SL มาจาก MT5 • เลือก Once only และ Webhook เท่านั้น",
                                "font-size:13px; color:#516b79;")
         tv.addWidget(self.alert_tip)
         buttons(tv, ("end_test", "ปิดตัวรับทดสอบ", self.halt))
@@ -255,6 +255,7 @@ class Panel(QWidget):
         self.update_ready.connect(self.update_result)
         self.downloaded.connect(self.download_result)
         self.test_id = self.api_identity = ""
+        self.quote_pending = False
         self.api_ready = None
         self.next_manage = False
         self.request_identity = ""
@@ -297,10 +298,11 @@ class Panel(QWidget):
             self.note.setText("เปิด Google Chrome ไม่ได้ กรุณาตรวจการติดตั้ง")
 
     def copy_test(self):
-        if self.phase == "record" and self.test_id:
-            data = {"event": "TEST", "signal_id": self.test_id, "sent_at": "{{timenow}}"}
-            QApplication.clipboard().setText(json.dumps(data, separators=(",", ":")))
-            self.note.setText("วางใน Message • เลือก Once only และเปิดเฉพาะ Webhook URL แล้วตรวจผล TEST")
+        if self.phase == "record" and self.test_id and not self.quote_pending and self.state.get("connected"):
+            self.quote_pending = True
+            self.note.setText("กำลังอ่านราคา GOLD ใหม่จาก MT5…")
+            self.render()
+            self.send("quote_test", identity=self.state["identity"], test_id=self.test_id)
 
     def check_test(self):
         if self.phase == "record":
@@ -356,6 +358,7 @@ class Panel(QWidget):
         self.phase = "idle"
         self.intent = self.challenge = self.address = ""
         self.test_id = self.api_identity = ""
+        self.quote_pending = False
         self.api_ready = None
         self.next_manage = False
         self.manage.setChecked(False)
@@ -417,6 +420,19 @@ class Panel(QWidget):
             if action == "status":
                 self.waiting = False
                 self.last_response = time.time()
+            if action == "quote_test":
+                self.quote_pending = False
+                data = msg.get("result") or {}
+                if self.phase == "record":
+                    if (not msg.get("error") and data.get("event") == "TEST" and self.test_id
+                            and self.test_id == data.get("signal_id") == self.state.get("test_id")
+                            and self.state.get("connected") and self.state.get("identity") == self.link_identity):
+                        QApplication.clipboard().setText(json.dumps(data, separators=(",", ":")))
+                        self.note.setText(f"คัดลอก TEST จาก MT5 แล้ว • Entry {data['entry']}   TP {data['tp']}   SL {data['sl']}")
+                    else:
+                        self.note.setText("ยังไม่ได้คัดลอก • ตรวจบัญชี การเชื่อมต่อ และราคา GOLD ใหม่ใน MT5")
+                self.render()
+                continue
             if action == "diagnose":
                 self.wizard.report(msg)
                 continue
@@ -486,6 +502,12 @@ class Panel(QWidget):
                         self.challenge = result["challenge"]
                         QTimer.singleShot(0, self.confirm_real)
             elif action == "demo_once":
+                if isinstance(result, dict) and result.get("pending"):
+                    self.phase = "record"
+                    self.note.setText("ยังไม่เริ่มเดโม • รอ HTTPS พร้อมแล้วกดยืนยันอีกครั้ง ไม่ต้องส่ง TEST ซ้ำ")
+                    self.render()
+                    self.tick()
+                    continue
                 self.wizard.key = result
                 self.tabs.setCurrentWidget(self.tv_page)
                 self.test_id = ""
@@ -556,7 +578,7 @@ class Panel(QWidget):
         self.releases.setEnabled(True)
         recording = self.phase == "record" and bool(self.test_id)
         retrying = bool(s.get("retrying"))
-        self.message.setEnabled(recording and not retrying)
+        self.message.setEnabled(recording and not retrying and not self.quote_pending and bool(s.get("connected")))
         self.probe.setEnabled(recording and not retrying)
         self.end_test.setEnabled(self.phase == "record")
         if recording and retrying:
@@ -866,6 +888,7 @@ class Panel(QWidget):
         if self.phase == "stopping":
             return
         self.wizard.generation += 1
+        self.quote_pending = False
         self.phase = "stopping"
         if self.note.text().startswith(("ตรวจ HTTPS ผ่าน", "คัดลอก URL", "วางใน Message", "บัญชีเงินจริง")):
             self.note.clear()

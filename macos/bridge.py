@@ -275,6 +275,14 @@ class Bridge:
                 self.demo.command(self.demo.key, self.demo.identity, "cancel_demo")
                 return
             raise ValueError("ตรวจ Trade และ History แล้วปิดตัวรับทดสอบก่อน")
+        if action == "quote_test" and self.serving and not self.worker:
+            if (not self.test_id or msg.get("test_id") != self.test_id
+                    or self.test_identity != msg.get("identity") or self.tunnel != "ready"):
+                raise ValueError("รอการเชื่อมต่อก่อนคัดลอก TEST")
+            levels = setup.quote_test(STATE, self.test_identity)
+            if self.tunnel != "ready" or not 0 <= time.time()-self.since <= 1800:
+                raise ValueError("ตรวจการเชื่อมต่ออีกครั้ง")
+            return dict(event="TEST", signal_id=self.test_id, sent_at="{{timenow}}", **levels)
         if action == "diagnose" and not self.worker:
             valid = bool(self.test_id and self.test_id == self.saved_probe and self.test_identity == msg["identity"]
                          and 0 <= time.time() - self.since <= 1800 and receipt(DB, self.test_id, self.since))
@@ -288,9 +296,11 @@ class Bridge:
             identity = msg["identity"]
             if (msg.get("confirmed") is not True or not self.test_id or msg.get("test_id") != self.test_id
                     or self.test_identity != identity or not 0 <= time.time() - self.since <= 1800
-                    or self.test_id != self.saved_probe or not receipt(DB, self.test_id, self.since)
-                    or not self.demo_connected()):
+                    or self.test_id != self.saved_probe or not receipt(DB, self.test_id, self.since)):
                 raise ValueError("ตรวจ TEST รอบนี้และ URL ก่อน • ห้ามส่งซ้ำเมื่อไม่ทราบผล")
+            if not self.demo_connected(on_signal=True):
+                # The helper has not started and this probe has not been consumed.
+                return {"pending": True}
             setup.prestart(STATE, identity, "record-only", demo=True)
             self.link(self.address, False)
             self.demo = TimedDemo(STATE, identity, self.test_id, connected=lambda: self.demo_connected(on_signal=True))
