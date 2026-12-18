@@ -11,7 +11,8 @@ import threading
 import time
 
 from PySide6.QtCore import Qt, QProcess, QProcessEnvironment, QTimer, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QIcon
+from distribution import ICON
 from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
                                QMessageBox, QCheckBox, QScrollArea, QTabWidget, QPushButton, QVBoxLayout, QWidget)
@@ -697,6 +698,7 @@ def main():
     os.umask(0o077)
     app = QApplication(sys.argv)
     app.setApplicationName("NONG ZUUS")
+    app.setWindowIcon(QIcon(str(ROOT / "macos" / ICON)))
     SUPPORT.mkdir(mode=0o700, parents=True, exist_ok=True)
     global_guard = (SUPPORT / "panel.lock").open("a")
     guard = (ENV / "panel.lock").open("a")

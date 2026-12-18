@@ -7,6 +7,8 @@ import shlex
 import shutil
 import subprocess
 import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 from runtime import ROOT, ENV, PYTHON, wine_env, command
@@ -71,32 +73,38 @@ def install():
 
 
 def shortcut():
-    from pathlib import Path
-    app = Path.home() / "Desktop/NONG ZUUS.app"
-    contents = app / "Contents"
-    launcher = contents / "MacOS/Zuus"
+    from distribution import check, launcher_groups, ICON
+
     identifier = "com.naikraduke.nong-zuus"
-    info = contents / "Info.plist"
-    from distribution import check
-    for path in (app, contents, launcher.parent, launcher, info, launcher.with_suffix(".new")):
-        check(path)
-    if launcher.with_suffix(".new").exists():
-        raise RuntimeError("พบไฟล์ชื่อซ้ำ")
-    if launcher.exists() and not (launcher.read_bytes().startswith(b"#!/bin/zsh\nset -e\numask 077\ncd ")
-                                  and launcher.read_bytes().endswith(b"\nexec .venv/mac/bin/python -B macos/panel.py\n")):
-        raise RuntimeError("พบไอคอนที่ถูกแก้ไข")
-    if app.exists() and (not info.is_file() or plistlib.loads(info.read_bytes()).get("CFBundleIdentifier") != identifier):
-        raise RuntimeError("พบแอปอื่นชื่อ NONG ZUUS.app กรุณาแยกชื่อก่อน")
-    launcher.parent.mkdir(parents=True, exist_ok=True)
-    info.write_bytes(plistlib.dumps(dict(CFBundleName="NONG ZUUS", CFBundleIdentifier=identifier,
-                                         CFBundleExecutable="Zuus", CFBundlePackageType="APPL",
-                                         NSHighResolutionCapable=True)))
-    temporary = launcher.with_suffix(".new")
-    temporary.write_text("#!/bin/zsh\nset -e\numask 077\ncd " + shlex.quote(str(ROOT)) +
-                        "\nexec .venv/mac/bin/python -B macos/panel.py\n")
-    temporary.chmod(0o700)
-    temporary.replace(launcher)
-    print("ติดตั้งแล้ว", app)
+    for info, launcher, icon in launcher_groups():
+        contents = info.parent
+        app = contents.parent
+        for path in (app, contents, launcher.parent, icon.parent, launcher, info, icon):
+            check(path)
+        if launcher.exists() and not (launcher.read_bytes().startswith(b"#!/bin/zsh\nset -e\numask 077\ncd ")
+                                      and launcher.read_bytes().endswith(b"\nexec .venv/mac/bin/python -B macos/panel.py\n")):
+            raise RuntimeError("พบไอคอนที่ถูกแก้ไข")
+        if app.exists() and (not info.is_file() or plistlib.loads(info.read_bytes()).get("CFBundleIdentifier") != identifier):
+            raise RuntimeError("พบแอปอื่นชื่อ NONG ZUUS.app กรุณาแยกชื่อก่อน")
+
+    for info, launcher, icon in launcher_groups():
+        launcher.parent.mkdir(parents=True, exist_ok=True)
+        icon.parent.mkdir(parents=True, exist_ok=True)
+        bundle = dict(CFBundleName="NONG ZUUS", CFBundleIdentifier=identifier,
+                      CFBundleExecutable="Zuus", CFBundlePackageType="APPL",
+                      CFBundleIconFile=ICON, NSHighResolutionCapable=True)
+        script = "#!/bin/zsh\nset -e\numask 077\ncd " + shlex.quote(str(ROOT)) + "\nexec .venv/mac/bin/python -B macos/panel.py\n"
+        # Replace whole files to avoid leaving partial icons or scripts on an interrupted write.
+        with TemporaryDirectory(dir=info.parent) as staging:
+            stage = Path(staging)
+            shutil.copyfile(ROOT / "macos" / ICON, stage / ICON)
+            (stage / "Info.plist").write_bytes(plistlib.dumps(bundle))
+            (stage / "Zuus").write_text(script)
+            (stage / "Zuus").chmod(0o700)
+            for path in (icon, info, launcher):
+                (stage / path.name).replace(path)
+        os.utime(info.parent.parent, None)
+        print("ติดตั้งแล้ว", info.parent.parent)
 
 
 if __name__ == "__main__":

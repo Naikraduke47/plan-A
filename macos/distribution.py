@@ -7,6 +7,7 @@ import re
 import stat
 
 
+ICON = "NongZuus.icns"
 LAUNCHERS = ("ติดตั้ง Mac.command", "ถอนการติดตั้ง Mac.command")
 # Older installed versions have recorded hashes under the original names.
 # Accept those names only when removing files from an existing receipt.
@@ -15,7 +16,7 @@ LEGACY_LAUNCHERS = ("Setup Bot.command", "Uninstall Bot.command")
 
 def payload(source):
     names = (source / "macos/payload.txt").read_text(encoding="utf-8").splitlines()
-    required = {*LAUNCHERS, "macos/payload.txt",
+    required = {*LAUNCHERS, "macos/payload.txt", "macos/" + ICON,
                 "macos/requirements.txt", "macos/README.md", "mt5-screen-trader/VERSION",
                 "mt5-screen-trader/ngrok-record-only.yml", "mt5-screen-trader/demo-target.example.json",
                 "mt5-screen-trader/TradingView-test.json"}
@@ -74,9 +75,15 @@ def fingerprint(path):
         return digest(path)
 
 
+def launcher_groups():
+    # Keep Desktop first: existing launcher.json files contain just its plist and script.
+    for location in ("Desktop", "Applications"):
+        base = Path.home() / location / "NONG ZUUS.app/Contents"
+        yield (base / "Info.plist", base / "MacOS/Zuus", base / "Resources" / ICON)
+
+
 def icon_files():
-    base = Path.home() / "Desktop/NONG ZUUS.app/Contents"
-    return [base / "Info.plist", base / "MacOS/Zuus"]
+    return [path for group in launcher_groups() for path in group]
 
 
 def receipt(root):
@@ -159,17 +166,24 @@ def uninstall(support):
     check(icon)
     if icon.is_file():
         hashes = json.loads(icon.read_text())
-        paths = icon_files()
-        if len(hashes) == len(paths) and all(p.is_file() and p.resolve() == p and fingerprint(p) == h
-                                             and h for p,h in zip(paths, hashes)):
+        if not isinstance(hashes, list) or len(hashes) not in (2, len(icon_files())):
+            return kept + 1
+        for group in launcher_groups():
+            if not hashes:
+                break
+            expected, hashes = hashes[:len(group)], hashes[len(group):]
+            paths = group[:len(expected)]
+            if not all(p.is_file() and p.resolve() == p and fingerprint(p) == h and h
+                       for p, h in zip(paths, expected)):
+                kept += 1
+                continue
             for path in reversed(paths):
                 path.unlink()
-            for path in (paths[1].parent, paths[0].parent, paths[0].parent.parent):
+            base = paths[0].parent
+            for folder in [p.parent for p in paths[1:]] + [base, base.parent]:
                 try:
-                    path.rmdir()
+                    folder.rmdir()
                 except OSError:
                     kept += 1
-            icon.unlink()
-        else:
-            kept += 1
+        icon.unlink()
     return kept

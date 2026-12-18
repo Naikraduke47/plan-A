@@ -39,6 +39,8 @@ python3 -B macos/build_installer.py
 
 สำหรับการเตรียมรุ่นเผยแพร่ ให้ใช้ `--identity` ระบุ Developer ID Application และ `--notary-profile` ระบุโปรไฟล์ notarytool ที่ตั้งใน Keychain เฉพาะเมื่อได้รับอนุญาตให้ส่งแพ็กเกจไปตรวจที่ Apple ตรวจผล Gatekeeper และทดสอบทั้งสองสถาปัตยกรรมก่อนเผยแพร่ เมนูอัปเดตจะเลือกไฟล์ `NONG-ZUUS-Setup-arm64.dmg` หรือ `NONG-ZUUS-Setup-x86_64.dmg` ตามเครื่องก่อนเลือก `NONG-ZUUS-Setup-universal.dmg` และปฏิเสธไฟล์ที่ไม่มี digest ขนาดไม่ตรง หรือลายเซ็นไม่ผ่าน
 
+โลโก้ Mac ใช้พิกัดและสีของ `Write-BotIcon` ใน `mt5-screen-trader/status-shortcut.ps1` เมื่อแก้โลโก้ ให้ปรับ `macos/build_icon.swift` ให้ตรงกันแล้วรัน `xcrun swift macos/build_icon.swift` ที่รากโครงการ เก็บ `macos/NongZuus.icns` ใน Git ด้วย ตัวติดตั้งใช้ไฟล์นี้ได้ทันทีโดยไม่ต้องติดตั้ง Swift บนเครื่องปลายทาง
+
 ## รายการตรวจรับบน Mac
 
 1. ทดสอบบนเครื่องจริงและตรวจว่าตัวเชื่อม MT5 อ่านบัญชี ประเภท Hedging เลขคำสั่ง ประวัติ และสิทธิ์จัดการได้ หากยืนยันไม่ได้ให้หยุดที่โหมดซ้อม

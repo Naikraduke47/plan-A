@@ -56,11 +56,15 @@ def build(directory, identity=None, profile=None):
         binary.parent.mkdir(parents=True)
         source = contents / "Resources/source"
         payload(source)
+        icon = source / "macos" / distribution.ICON
+        (contents / "Resources" / distribution.ICON).write_bytes(icon.read_bytes())
+        (volume / ".VolumeIcon.icns").write_bytes(icon.read_bytes())
         archive = directory / "NONG-ZUUS-Setup-Mac.zip"
         build_zip(source, archive)
         print("ZIP SHA-256", hashlib.sha256(archive.read_bytes()).hexdigest())
         info = dict(CFBundleName="NONG ZUUS Setup", CFBundleIdentifier="com.naikraduke.nong-zuus.setup",
-                    CFBundlePackageType="APPL", CFBundleExecutable="Setup", LSMinimumSystemVersion="13.0",
+                    CFBundlePackageType="APPL", CFBundleIconFile=distribution.ICON,
+                    CFBundleExecutable="Setup", LSMinimumSystemVersion="13.0",
                     CFBundleShortVersionString=VERSION, CFBundleVersion=VERSION)
         (contents / "Info.plist").write_bytes(plistlib.dumps(info))
         run("/usr/bin/xcrun", "clang", "-arch", "arm64", "-arch", "x86_64", "-mmacosx-version-min=13.0",
@@ -71,8 +75,18 @@ def build(directory, identity=None, profile=None):
         run(*sign, app)
         run("/usr/bin/codesign", "--verify", "--strict", app)
         image = directory / NAME
-        run("/usr/bin/hdiutil", "create", "-ov", "-fs", "HFS+", "-format", "UDZO",
-            "-volname", "NONG ZUUS Setup", "-srcfolder", volume, image)
+        # hdiutil does not preserve the source folder’s custom-icon flag on the volume root.
+        writable = Path(temp) / "setup.dmg"
+        mount = Path(temp) / "mounted"
+        mount.mkdir()
+        run("/usr/bin/hdiutil", "create", "-fs", "HFS+", "-format", "UDRW",
+            "-volname", "NONG ZUUS Setup", "-srcfolder", volume, writable)
+        run("/usr/bin/hdiutil", "attach", "-nobrowse", "-mountpoint", mount, writable)
+        try:
+            run("/usr/bin/xcrun", "SetFile", "-a", "C", mount)
+        finally:
+            run("/usr/bin/hdiutil", "detach", mount)
+        run("/usr/bin/hdiutil", "convert", writable, "-format", "UDZO", "-ov", "-o", image)
         if identity:
             run(*sign, image)
         if profile:

@@ -1,6 +1,7 @@
 ติดตั้ง Mac.command
 ถอนการติดตั้ง Mac.command
 macos/README.md
+macos/NongZuus.icns
 macos/account_table.py
 macos/bridge.py
 macos/demo.py
