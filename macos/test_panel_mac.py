@@ -55,6 +55,16 @@ class PanelTest(unittest.TestCase):
         p.send.assert_called_once_with("account", identity="key")
         self.assertFalse(p.start.isEnabled())
 
+    def test_release_check_preserves_tradingview_tab(self):
+        p = self.p
+        for release, label in ((None, "อัปเดต"), (Mock(version="2.1.0"), "อัปเดต • 2.1.0"),
+                               (None, "อัปเดต")):
+            p.tabs.setCurrentWidget(p.tv_page)
+            p.update_result("ตรวจรุ่นแล้ว", release)
+            self.assertEqual(p.tabs.tabText(p.tabs.indexOf(p.tv_page)), "TradingView")
+            self.assertEqual(p.tabs.tabText(p.tabs.indexOf(p.update_page)), label)
+            self.assertEqual(p.tabs.currentWidget(), p.tv_page)
+
     def test_permission_for_one_launch_only(self):
         p = self.p
         p.state["configured"] = True

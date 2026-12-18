@@ -208,10 +208,8 @@ class Panel(QWidget):
         self.updating = False
         self.available_release = release
         self.release_status.setText(message)
-        if release:
-            self.tabs.setTabText(2, f"อัปเดต • {release.version}")
-        else:
-            self.tabs.setTabText(2, "อัปเดต")
+        label = f"อัปเดต • {release.version}" if release else "อัปเดต"
+        self.tabs.setTabText(self.tabs.indexOf(self.update_page), label)
         self.render()
 
     def download_update(self):
