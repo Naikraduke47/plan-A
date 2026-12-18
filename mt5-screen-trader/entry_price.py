@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
 
-DEFAULT_MAX_ADVERSE_POINTS = Decimal("150")
+DEFAULT_MAX_ADVERSE_POINTS = Decimal("200")
 
 
 def points_limit(value):

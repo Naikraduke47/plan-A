@@ -183,10 +183,10 @@ class PanelTest(TestCase):
     def test_market_result_uses_actual_worker_decision_both_directions(self):
         from mt5_worker import process
         from entry_price import DEFAULT_MAX_ADVERSE_POINTS
-        self.assertEqual(DEFAULT_MAX_ADVERSE_POINTS, 150)
-        self.assertIn("150 จุด", panel_state.MARKET_RULE)
+        self.assertEqual(DEFAULT_MAX_ADVERSE_POINTS, 200)
+        self.assertIn("200 จุด", panel_state.MARKET_RULE)
         for side in ("BUY", "SELL"):
-            for points in (150, 151):
+            for points in (199, 200, 201):
                 with self.subTest(side=side, points=points):
                     path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "db"
                     j = Journal(path)
@@ -210,11 +210,11 @@ class PanelTest(TestCase):
                     event, = activity.read_events(path,self.account,entry_only=True)
                     s = replace(self.s,mode="running",entry=event,events=(event,))
                     line = panel_state.latest_entry(s)
-                    self.assertIn(f"{points}/150 จุด",line)
+                    self.assertIn(f"{points}/200 จุด",line)
                     self.assertIn(side,line)
                     self.assertIn("Ask" if buy else "Bid",event.prices)
                     self.assertIn("Entry 3000",event.prices)
-                    if points == 150:
+                    if points <= 200:
                         dispatch.assert_called_once()
                         self.assertIn("เข้าไม้แล้ว",line)
                     else:

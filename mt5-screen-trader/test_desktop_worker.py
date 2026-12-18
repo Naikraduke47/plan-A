@@ -189,7 +189,7 @@ class DesktopTests(unittest.TestCase):
         feed_module.PendingFeed.return_value.poll.side_effect = poll
         broker, form = Mock(), Mock()
         broker.symbol = "XAUUSD"
-        broker.validate.return_value = (Mock(ask=3001.50, bid=3001.49), 0.01)
+        broker.validate.return_value = (Mock(ask=3002.00, bid=3001.99), 0.01)
         broker.confirm.return_value = "order=42 deal=24"
         form.click.side_effect = lambda s, before_dispatch: before_dispatch()
         with (patch.dict(sys.modules, planb_pending=feed_module),
@@ -204,7 +204,7 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(form.click.call_args.args[0].lots, "0.28")
         row = self.journal.recent()[0]
         self.assertEqual(row["status"], "filled")
-        self.assertIn("adverse_points=150 limit=150 ", row["note"])
+        self.assertIn("adverse_points=200 limit=200 ", row["note"])
         self.assertEqual(Journal.desktop_status(self.journal.path, self.session)["state"], "stopped")
 
     def test_time_rejection_is_visible_and_cannot_arm_after_clock_correction(self):

@@ -398,9 +398,9 @@ class PanelTest(unittest.TestCase):
 
     def test_results_separate_history_system_and_entry(self):
         p = self.p
-        p.state.update(last="older",entry="151/150",system_issue="tunnel")
+        p.state.update(last="older",entry="201/200",system_issue="tunnel")
         p.render()
-        for value in ("older","151/150","tunnel"):
+        for value in ("older","201/200","tunnel"):
             self.assertEqual(p.results.text().count(value),1)
 
     def test_report_ignores_late_response_and_excludes_identity(self):
