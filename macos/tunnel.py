@@ -1,13 +1,13 @@
 """Native ngrok lifecycle. Keep credentials out of Wine, argv and the checkout."""
+import errno
 import os
 from pathlib import Path
-import socket
 import subprocess
 import sys
 import time
 
 from keyring.backends.macOS import Keyring
-from runtime import CORE, ENV
+from runtime import check_loopback_port, CORE, ENV
 
 sys.path.insert(0, str(CORE))
 os.environ.setdefault("LOCALAPPDATA", str(Path.home() / "Library/Application Support"))
@@ -24,11 +24,12 @@ def save_token(token):
 
 
 def launch():
-    with socket.socket() as sock:
-        try:
-            sock.bind(("127.0.0.1", 4040))
-        except OSError:
-            raise RuntimeError("พอร์ต 4040 มีโปรแกรมอื่นใช้อยู่") from None
+    try:
+        check_loopback_port(4040)
+    except OSError as exc:
+        if exc.errno == errno.EADDRINUSE:
+            raise RuntimeError("พอร์ต 4040 ยังใช้งานอยู่ ตรวจ ngrok ที่เปิดไว้") from None
+        raise RuntimeError("ตรวจพอร์ต 4040 ไม่ได้ กรุณาตรวจการเชื่อมต่อในเครื่อง") from None
     token = Keyring().get_password(SERVICE, ACCOUNT)
     args = [str(ENV / "ngrok"), "http", "http://127.0.0.1:8765", "--inspect=false"]
     env = os.environ.copy()

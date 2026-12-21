@@ -1,8 +1,10 @@
 """Check native relay controls without a credential, network, or running ngrok."""
+import errno
+import socket
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 import tunnel
-from runtime import wine_env
+from runtime import check_loopback_port, wine_env
 
 
 class TunnelTests(TestCase):
@@ -21,7 +23,7 @@ class TunnelTests(TestCase):
         agent.poll.return_value = 1
         self.assertFalse(tunnel.record_health(agent, addr))
 
-    @patch("tunnel.socket.socket")
+    @patch("runtime.socket.socket")
     @patch("tunnel.Keyring")
     @patch("tunnel.subprocess.Popen")
     def test_token_only_in_ngrok_child_environment(self, launch, keyring, sock):
@@ -35,13 +37,60 @@ class TunnelTests(TestCase):
             self.assertNotIn("NONG_ZUUS_MANAGE", wine_env())
             self.assertNotIn("NGROK_AUTHTOKEN", wine_env())
 
-    @patch("tunnel.socket.socket")
+    @patch("runtime.socket.socket")
     @patch("tunnel.subprocess.Popen")
     def test_foreign_agent_is_left_alone(self, launch, sock):
         sock.return_value.__enter__.return_value.bind.side_effect = OSError
         with self.assertRaises(RuntimeError):
             tunnel.launch()
         launch.assert_not_called()
+
+    def test_restart_after_server_closes_connection(self):
+        with socket.socket() as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            addr = listener.getsockname()
+            with socket.create_connection(addr, timeout=1) as client:
+                peer, _ = listener.accept()
+                peer.close()
+                self.assertEqual(client.recv(1), b"")
+        # TIME_WAIT must not block a new session or an immediate update.
+        check_loopback_port(addr[1])
+        with socket.socket() as restarted:
+            restarted.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            restarted.bind(addr)
+            restarted.listen(1)
+
+    def test_existing_listener_survives_probe(self):
+        with socket.socket() as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(3)
+            addr = listener.getsockname()
+            with self.assertRaises(OSError) as caught:
+                check_loopback_port(addr[1])
+            self.assertEqual(caught.exception.errno, errno.EADDRINUSE)
+            with socket.create_connection(addr, timeout=1):
+                pass
+
+    @patch("runtime.socket.socket")
+    def test_only_retry_after_definite_refusal(self, factory):
+        for status in (0, errno.ETIMEDOUT, errno.EACCES, errno.ECONNREFUSED):
+            with self.subTest(status=status):
+                first, probe, retry = [Mock() for _ in range(3)]
+                first.bind.side_effect = OSError(errno.EADDRINUSE, "busy")
+                probe.connect_ex.return_value = status
+                factory.side_effect = [MagicMock(__enter__=Mock(return_value=s))
+                                       for s in (first, probe, retry)]
+                if status == errno.ECONNREFUSED:
+                    check_loopback_port(4040)
+                    retry.setsockopt.assert_called_once_with(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    retry.bind.assert_called_once_with(("127.0.0.1", 4040))
+                else:
+                    with self.assertRaises(OSError):
+                        check_loopback_port(4040)
+                    retry.bind.assert_not_called()
 
     @patch("tunnel.receiver.receiver_public_url", return_value="https://example.invalid")
     @patch("tunnel.receiver.verify_public_health")

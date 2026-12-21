@@ -6,12 +6,11 @@ from pathlib import Path
 import json
 import platform
 from distribution import check, copy_payload, digest, payload
-import socket
 import subprocess
 import sys
 import tempfile
 
-from runtime import ROOT, wine_env, APP, PREFIX, WINE
+from runtime import check_loopback_port, ROOT, wine_env, APP, PREFIX, WINE
 
 SUPPORT = Path.home() / "Library/Application Support/NONG ZUUS"
 MT5_URL = "https://www.metatrader5.com/en/terminal/help/start_advanced/install_mac"
@@ -27,8 +26,7 @@ def exclusive(lock):
 
 def ensure_idle():
     for port in (8765, 4040):
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", port))
+        check_loopback_port(port)
 
 
 def setup(root):
