@@ -93,6 +93,8 @@ function Stop-OwnedIngress {
         }
         [IO.File]::Delete($agentFile)
     }
+    $tcp = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties()
+    if (8765 -notin $tcp.GetActiveTcpListeners().Port) { return }
     $health = try { Invoke-RestMethod 'http://127.0.0.1:8765/healthz' -TimeoutSec 1 } catch { $null }
     if ($health.service -eq 'mt5-demo-receiver') { throw 'ตัวรับ Alert ยังเปิดอยู่ กรุณาตรวจว่าเป็นของการติดตั้งชุดใด' }
 }

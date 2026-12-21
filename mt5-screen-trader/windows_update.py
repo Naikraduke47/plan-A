@@ -43,28 +43,35 @@ def register(root):
 def switch(root, exe, desktop, commit):
     """Change only the owned shortcut and uninstall entry, restoring both on failure."""
     import winreg
-    from win32com.client import Dispatch
-    shell = Dispatch("WScript.Shell")
+    import pythoncom
+    from win32com.shell import shell
+
+    def read_link(filename):
+        # WScript.Shell converts Thai directories to '?' on non-Thai systems.
+        iid = pythoncom.MakeIID("{000214F9-0000-0000-C000-000000000046}")  # IShellLinkW
+        link = pythoncom.CoCreateInstance(shell.CLSID_ShellLink, None, pythoncom.CLSCTX_INPROC_SERVER, iid)
+        link.QueryInterface(pythoncom.IID_IPersistFile).Load(str(filename))
+        return link
+
+    def matches(link, folder):
+        return (Path(link.GetPath(0)[0]) == exe
+                and Path(link.GetWorkingDirectory()) == folder
+                and link.GetArguments() == f'-B "{folder / "bot_status.py"}"')
+
     path = desktop/"NONG ZUUS..lnk"
     if not path.is_file() or path.is_symlink():
         raise ValueError("missing app shortcut")
-    old = shell.CreateShortcut(str(path))
-    previous = Path(old.WorkingDirectory)
-    if (Path(old.TargetPath) != exe or old.Arguments != f'-B "{previous / "bot_status.py"}"'
-            or previous.resolve() != Path(__file__).resolve().parent):
+    link = read_link(path)
+    previous = Path(__file__).resolve().parent
+    if not matches(link, previous):
         raise ValueError("shortcut changed")
     fresh = desktop/("ZUUS-"+secrets.token_hex(8)+".lnk")
     backup = fresh.with_suffix(".bak")
     try:
-        link = shell.CreateShortcut(str(fresh))
-        link.TargetPath = str(exe)
-        link.WorkingDirectory = str(root)
-        link.Arguments = f'-B "{root / "bot_status.py"}"'
-        link.Description = old.Description
-        link.IconLocation = old.IconLocation
-        link.Save()
-        check = shell.CreateShortcut(str(fresh))
-        if Path(check.TargetPath) != exe or check.Arguments != link.Arguments:
+        link.SetWorkingDirectory(str(root))
+        link.SetArguments(f'-B "{root / "bot_status.py"}"')
+        link.QueryInterface(pythoncom.IID_IPersistFile).Save(str(fresh), 0)
+        if not matches(read_link(fresh), root):
             raise ValueError("invalid shortcut")
         shutil.copy2(path, backup)
         try:

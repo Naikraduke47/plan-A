@@ -14,10 +14,21 @@ $cliDomain = if (Test-Path -LiteralPath $cliDomainFile -PathType Leaf) {
     $hostname
 }
 
+# Enumerate listeners only. Closed connections can remain in TIME_WAIT for minutes.
+function Test-ListeningPort([int]$Port) {
+    $tcp = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties()
+    foreach ($endpoint in $tcp.GetActiveTcpListeners()) {
+        if ($endpoint.Port -eq $Port) { return $true }
+    }
+    return $false
+}
+
 function Get-ReceiverHealth {
+    if (!(Test-ListeningPort 8765)) { return $null }
     try { Invoke-RestMethod 'http://127.0.0.1:8765/healthz' -TimeoutSec 2 } catch { $null }
 }
 function Get-AgentInfo {
+    if (!(Test-ListeningPort 4040)) { return $null }
     try { Invoke-RestMethod 'http://127.0.0.1:4040/api/tunnels' -TimeoutSec 2 } catch { $null }
 }
 function Find-ReceiverTunnel($info) {
@@ -28,11 +39,12 @@ function Find-ReceiverTunnel($info) {
 }
 
 $health = Get-ReceiverHealth
-if (!$health -and !(Get-NetTCPConnection -State Listen -LocalPort 8765 -ErrorAction SilentlyContinue)) {
+if (!$health -and !(Test-ListeningPort 8765)) {
     $arguments = '-B "{0}" serve' -f (Join-Path $PSScriptRoot 'receiver.py')
     Start-Process -FilePath $python -ArgumentList $arguments -WorkingDirectory $PSScriptRoot -WindowStyle Hidden
-    for ($i=0; $i -lt 15 -and !$health; $i++) {
-        Start-Sleep -Milliseconds 300
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while (!$health -and $timer.ElapsedMilliseconds -lt 4500) {
+        Start-Sleep -Milliseconds 100
         $health = Get-ReceiverHealth
     }
 }
@@ -44,7 +56,7 @@ if ($RecordOnly -and ($health.result -ne 'online' -or $health.mode -ne 'record-o
 }
 $info = Get-AgentInfo
 if (!(Find-ReceiverTunnel $info)) {
-    if ($info -or (Get-NetTCPConnection -State Listen -LocalPort 4040 -ErrorAction SilentlyContinue)) {
+    if ($info -or (Test-ListeningPort 4040)) {
         throw 'Another ngrok agent owns port 4040. It has been left running.'
     }
     $launch = [Diagnostics.ProcessStartInfo]::new()
@@ -70,8 +82,9 @@ if (!(Find-ReceiverTunnel $info)) {
         $agentFile = Join-Path $stateDir 'owned-ngrok.json'
         [IO.File]::WriteAllText($agentFile, (@{ id=$agent.Id; started=$agent.StartTime.ToUniversalTime().Ticks.ToString() } | ConvertTo-Json))
     }
-    for ($i=0; $i -lt 40; $i++) {
-        Start-Sleep -Milliseconds 350
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while (!$agent.HasExited -and $timer.ElapsedMilliseconds -lt 14000) {
+        Start-Sleep -Milliseconds 150
         $info = Get-AgentInfo
         if ((Find-ReceiverTunnel $info) -or $agent.HasExited) { break }
     }

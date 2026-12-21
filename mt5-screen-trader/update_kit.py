@@ -164,12 +164,42 @@ def prepare(update, root, platform, current):
     unpack(body, root, platform, update.version)
 
 
+def _windows_closed_port(port):
+    # Never enable SO_REUSEADDR on Windows. Only a confirmed TIME_WAIT with
+    # no listener or other local TCP state may override an exclusive bind error.
+    command = """
+        $ErrorActionPreference = 'Stop'
+        $tcp = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties()
+        $closed = $false
+        foreach ($connection in $tcp.GetActiveTcpConnections()) {
+            if ($connection.LocalEndPoint.Port -ne $port) { continue }
+            if ($connection.State -ne 'TimeWait') { exit 1 }
+            $closed = $true
+        }
+        if (!$closed -or $port -in $tcp.GetActiveTcpListeners().Port) { exit 1 }
+        exit 0
+    """
+    result = subprocess.run([powershell(), "-NoProfile", "-NonInteractive", "-Command",
+                             f"$port = {int(port)}\n" + command], capture_output=True,
+                            creationflags=subprocess.CREATE_NO_WINDOW, timeout=5)
+    return result.returncode == 0
+
+
+def _check_idle_port(port):
+    with socket.socket() as sock:
+        if sys.platform == "win32":
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        try:
+            sock.bind(("127.0.0.1", port))
+        except OSError as exc:
+            if (sys.platform != "win32" or getattr(exc, "winerror", None) not in (10048, 10013)
+                    or not _windows_closed_port(port)):
+                raise
+
+
 def idle_ports():
     for port in (8765, 4040):
-        with socket.socket() as sock:
-            if sys.platform == "win32":
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-            sock.bind(("127.0.0.1", port))
+        _check_idle_port(port)
 
 
 def ready():

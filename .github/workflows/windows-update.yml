@@ -8,6 +8,11 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 18
     steps:
+      - name: Use full temporary paths for Windows shortcut tests
+        shell: pwsh
+        run: |
+          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -19,6 +24,7 @@ jobs:
       - run: python -B installer/build.py --test
       - run: python -B installer/test_windows.py -v
       - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main'
         with:
           name: verified-windows
           path: dist/

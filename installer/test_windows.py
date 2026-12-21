@@ -183,6 +183,33 @@ $timer.Start()
         p.close()
         self.assertFalse(root.tk.call("after","info"))
 
+    def test_listener_busy_then_immediate_restart(self):
+        import socket
+        import update_kit
+        source = (build.SOURCE/"start-receiver.ps1").read_text(encoding="utf-8-sig")
+        probe = source[source.index("function Test-ListeningPort"):source.index("function Get-ReceiverHealth")]
+        def listening(port):
+            output = subprocess.check_output([update_kit.powershell(), "-NoProfile", "-NonInteractive",
+                                              "-Command", probe + f"\nTest-ListeningPort {port}"], timeout=15)
+            return output.strip()
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(2)
+            addr = listener.getsockname()
+            self.assertEqual(listening(addr[1]), b"True")
+            with self.assertRaises(OSError):
+                update_kit._check_idle_port(addr[1])
+            with socket.create_connection(addr, timeout=2) as client:
+                peer, _ = listener.accept()
+                peer.close()
+                self.assertEqual(client.recv(1), b"")
+        update_kit._check_idle_port(addr[1])
+        self.assertEqual(listening(addr[1]), b"False")
+        with socket.socket() as restarted:
+            restarted.bind(addr)
+            restarted.listen(1)
+            self.assertEqual(listening(addr[1]), b"True")
+
     def test_update_switch_and_rollback(self):
         import windows_update as updater
         from win32com.client import Dispatch
@@ -209,7 +236,15 @@ $timer.Start()
                 updater.switch(root,exe,desktop,failure)
             self.assertEqual(original,path.read_bytes())
             updater.switch(root,exe,desktop,lambda: None)
-            self.assertEqual(Path(shell.CreateShortcut(str(path)).WorkingDirectory),root)
+            # Inspect the saved Unicode link directly on non-Thai Windows.
+            import pythoncom
+            from win32com.shell import shell as native
+            iid = pythoncom.MakeIID("{000214F9-0000-0000-C000-000000000046}")
+            saved = pythoncom.CoCreateInstance(native.CLSID_ShellLink, None, pythoncom.CLSCTX_INPROC_SERVER, iid)
+            saved.QueryInterface(pythoncom.IID_IPersistFile).Load(str(path))
+            self.assertEqual(Path(saved.GetWorkingDirectory()), root)
+            self.assertEqual(saved.GetArguments(), f'-B "{root / "bot_status.py"}"')
+            self.assertEqual(Path(saved.GetPath(0)[0]), exe)
         for mode,health in [("running","demo"),("review","offline"),("stopped","record-only")]:
             self.assertFalse(updater.idle(Obj(mode=mode,health=health,details={})))
 
