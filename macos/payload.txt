@@ -68,3 +68,4 @@ mt5-screen-trader/trading_clock.py
 mt5-screen-trader/watch_entry.py
 mt5-screen-trader/windows_demo.py
 mt5-screen-trader/windows_power.py
+mt5-screen-trader/windows_update.py
