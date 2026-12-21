@@ -70,6 +70,14 @@ class LocalIngress(unittest.TestCase):
                 results = list(pool.map(send_stream, ["v2","v3"] * 2))
             self.assertCountEqual(results[::2], ["recorded","duplicate"])
             self.assertCountEqual(results[1::2], ["recorded","duplicate"])
+            signal = signal.split(b"\nSignal-ID:")[0]
+            for version in ("v2", "v3"):
+                req = Request(root + receiver.route(bridge.STATE) + "/" + version, signal,
+                              {"Content-Type":"text/plain", "X-Forwarded-For":min(receiver.SENDERS),
+                               "X-Forwarded-Proto":"https"})
+                with urlopen(req, timeout=5) as response:
+                    self.assertEqual(json.load(response)["result"], "recorded")
+                self.assertEqual(send_stream(version), "duplicate")
             self.assertIsNone(receiver.Journal(bridge.DB).next("demo"))
             service.update_tunnel("unavailable")
             paused = service.status()

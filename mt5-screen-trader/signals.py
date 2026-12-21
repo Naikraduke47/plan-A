@@ -204,6 +204,19 @@ class Journal:
     def accept(self, signal, mode):
         return self.receipt(signal, mode)[0]
 
+    @staticmethod
+    def _local_duplicate(db, signal):
+        # Caller holds BEGIN IMMEDIATE. Same setup, same M3 bucket, even after
+        # restart. Also guard against redelivery near either side of a boundary.
+        stem, bucket = signal.signal_id.rsplit("/", 1)
+        bar = int(bucket)
+        for offset in (0, -1, 1):
+            old = db.execute("SELECT payload,mode FROM signals WHERE id=?",
+                             (f"{stem}/{bar + offset}",)).fetchone()
+            if old and (offset == 0 or abs(json.loads(old["payload"])["sent"] - signal.sent) <= MAX_AGE):
+                return old["mode"]
+        return None
+
     def receipt(self, signal, mode):
         data = asdict(signal)
         if data.get("entry") is None:
@@ -211,6 +224,12 @@ class Journal:
         body = json.dumps(data, sort_keys=True)
         with closing(self.connect()) as db:
             db.execute("BEGIN IMMEDIATE")
+            if isinstance(signal, Signal) and signal.signal_id.startswith(("market@v2@local@", "market@v3@local@")):
+                if mode != "desktop":
+                    raise ValueError("local signals require desktop mode")
+                previous = self._local_duplicate(db, signal)
+                if previous is not None:
+                    return "duplicate", previous
             row = db.execute("SELECT * FROM signals WHERE id=?", (signal.signal_id,)).fetchone()
             # Preserve existing journal IDs and broker tags, but deduplicate the two
             # encodings of a Market event within the same write transaction.

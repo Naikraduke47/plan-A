@@ -207,13 +207,16 @@ def read_events(path, account_key, *, orders_only=False, entry_only=False, windo
         lots = str(data.get("lots", ""))
         if re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,8})?", lots):
             label += "  " + lots + " ล็อต"
+        if market and "@local@" in data["signal_id"]:
+            label += " • ใช้เวลารับ"
         result = OUTCOMES.get(status, OBSERVATIONS.get(stage, "ตรวจใน MT5"))
         if status in ("skipped", "rejected"):
             result = "ข้าม • " + reason_text(note)
         elif status == "recorded" and note:
             result = "ไม่ได้ส่ง • " + reason_text(note)
         elif stage == "SIGNAL" and status is None:
-            result = "บันทึกเท่านั้น • ตรวจ Signal-ID และ Sent-At"
+            result = ("บันทึกเท่านั้น • ตรวจ Signal-ID และ Sent-At" if version else
+                      "บันทึกเท่านั้น • ตรวจชื่อรุ่นหรือใช้ Webhook แยกรุ่น")
         points, prices = ("", "")
         if stage == "SIGNAL" and status in ("filled","skipped","submitting","uncertain"):
             points, prices = price_details(note, side)

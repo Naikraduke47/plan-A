@@ -3,6 +3,7 @@ from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, time as clock_time, timedelta, timezone
 import json
+import hashlib
 import re
 import time
 
@@ -174,6 +175,23 @@ def parse_order_test(body, symbol):
                           symbol)
     # External JSON IDs cannot contain '@'. An ordinary alert cannot claim a test round.
     return replace(signal, signal_id="planb@" + signal.signal_id)
+
+
+def received_market(event, symbol, version, received):
+    """Only a complete, single PlanB SIGNAL with a known source qualifies.
+    The local timestamp bounds queue age. It cannot prove when TradingView fired.
+    """
+    if (version not in VERSION_PATHS or event["stage"] != "SIGNAL"
+            or event["symbol"] != "XAUUSD" or symbol != "GOLD"):
+        raise ValueError("expected a versioned PlanB market alert")
+    parsed = Signal.parse(dict(signal_id="local", symbol=symbol,
+        sent_at=datetime.fromtimestamp(received, timezone.utc).isoformat(),
+        **{k: event[k] for k in ("side", "entry", "lots", "sl", "tp")}), symbol)
+    values = (parsed.symbol, parsed.side, parsed.entry, parsed.sl, parsed.tp, parsed.lots)
+    fingerprint = hashlib.sha256("|".join(values).encode()).hexdigest()
+    # '@' is forbidden in supplied IDs, so a managed Ref-ID cannot target this entry.
+    key = f"market@{version}@local@{fingerprint}/{int(received) // BAR_SECONDS}"
+    return replace(parsed, signal_id=key, sent=received)
 
 
 def parse_market_alert(body, symbol):

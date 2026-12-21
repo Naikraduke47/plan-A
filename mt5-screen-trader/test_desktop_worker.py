@@ -48,7 +48,59 @@ class DesktopTests(unittest.TestCase):
     def test_shared_url_concurrent_market_and_replays_click_once_per_stream(self):
         self.paired_market(shared=True)
 
-    def paired_market(self, shared):
+    def test_old_pine_split_urls_and_replays_click_once_per_stream(self):
+        self.paired_market(shared=False, short=True)
+
+    def test_header_only_shared_url_and_replays_click_once_per_stream(self):
+        self.paired_market(shared=True, short=True)
+
+    def test_local_market_boundary_and_restart(self):
+        self.app = application(self.state, allow_received_market=True)
+        msg = self.text("key", self.now).split("\nSignal-ID:")[0]
+        base = 1800000000 - 1
+        with patch("time.time", return_value=base) as clock:
+            self.assertEqual(self.post(msg, suffix="/v2"), "recorded")
+            self.journal.restart()
+            self.app = application(self.state, allow_received_market=True)
+            clock.return_value += 60
+            self.journal.desktop_update(self.session, base + 59, "running", {}, "demo")
+            self.assertEqual(self.post("PlanB-Version: V2\n" + msg), "duplicate")
+            self.assertIsNone(self.journal.next("demo"))
+            clock.return_value += 1
+            self.assertEqual(self.post(msg, suffix="/v2"), "queued")
+            clock.return_value += 90
+            self.assertEqual(self.post(msg, suffix="/v2"), "duplicate")
+
+    def test_local_market_strict_validation_and_price(self):
+        self.app = application(self.state, allow_received_market=True)
+        self.journal.desktop_update(self.session, self.now - 1, "running", {}, "demo")
+        msg = self.text("key", self.now).split("\nSignal-ID:")[0]
+        self.assertEqual(self.post(msg), "planb_observed_signal")
+        for bad in ("PlanB-Version: V3\n" + msg, msg + "\nSignal-ID: key",
+                    msg + "\nSent-At: bad", msg + "\nTest-ID: bad",
+                    msg.replace("3010", "2900"), msg.replace("XAUUSD", "EURUSD")):
+            self.assertEqual(self.post(bad, suffix="/v2"), "invalid_message")
+        self.assertEqual(self.post(self.text("expired", self.now-90), suffix="/v2"), "signal_expired")
+        filled = msg.replace("BUY SIGNAL", "BUY STOP FILLED (ออเดอร์เติมแล้ว ห้ามเข้าซ้ำ)")
+        self.assertEqual(self.post(filled, suffix="/v2"), "planb_observed_filled")
+        self.assertIsNone(self.journal.next("demo"))
+        sell = "🔴 SELL SIGNAL: XAUUSD Entry: 3000 SL: 3010 TP: 2990 Lot Size: 0.01"
+        self.assertEqual(self.post(sell, suffix="/v2"), "queued")
+        self.assertEqual(self.post(sell, suffix="/v2"), "duplicate")
+        broker, form = Mock(), Mock()
+        dispatch = Mock()
+        def click(signal, before_dispatch):
+            before_dispatch()
+            dispatch(signal)
+        form.click.side_effect = click
+        broker.validate.return_value = (SimpleNamespace(bid=2997.99, ask=2998), 0.01)
+        process(self.journal, self.journal.next("demo"), "demo", broker, lambda: form,
+                lambda: False, desktop_target=self.target, max_adverse_points=200)
+        dispatch.assert_not_called()
+        broker.confirm.assert_not_called()
+        self.assertEqual(self.journal.recent()[0]["status"], "skipped")
+
+    def paired_market(self, shared, short=False):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier
         from entry_report import report
@@ -64,6 +116,9 @@ class DesktopTests(unittest.TestCase):
         msg = self.text("same", self.now)
         data = dict(signal_id="same", sent_at=msg.split("Sent-At: ")[1], symbol="GOLD",
                     side="BUY", lots="0.28", entry=3000, sl=2990, tp=3010)
+        if short:
+            self.app = application(self.state, allow_received_market=True)
+            msg = "🟢 " + msg.split("\nSignal-ID:")[0]
         gate = Barrier(4)
         def send(path):
             gate.wait(timeout=10)
@@ -74,6 +129,11 @@ class DesktopTests(unittest.TestCase):
             results = list(pool.map(send, ["/v2", "/v3"] * 2))
         for suffix in ("/v2", "/v3"):
             self.assertCountEqual([r for path,r in results if path == suffix], ["queued", "duplicate"])
+            if short:
+                normalized = msg.replace("3000", "3000.00").removeprefix("🟢 ")
+                self.assertEqual(self.post(normalized, suffix=suffix), "duplicate")
+                self.assertEqual(self.post(f"PlanB-Version: {suffix[1:].upper()}\n{normalized}"), "duplicate")
+                continue
             self.assertEqual(self.post(json.dumps(data), "application/json", suffix), "duplicate")
             self.assertEqual(self.post(msg.replace("0.28", "0.29"), suffix=suffix),
                              "signal_id already used with different data")
@@ -88,12 +148,15 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(form.click.call_count, 2)
         with closing(self.journal.connect()) as db:
             owned = bindings(db, self.target.identity)
-            self.assertCountEqual([b.source for b in owned.values()], ["v2@same","v3@same"])
+            if short:
+                self.assertCountEqual([b.source.split("@local@")[0] for b in owned.values()], ["v2","v3"])
+            else:
+                self.assertCountEqual([b.source for b in owned.values()], ["v2@same","v3@same"])
         from trade_policy import Item, management_target, follow_up
         from planb import scoped_event
         items = [Item("open", b.ticket, b.position, b.tag, False, b.side, b.lots, b.entry, b.sl, b.tp)
                  for b in owned.values()]
-        for stream in ("v2","v3"):
+        for stream in (() if short else ("v2","v3")):
             now = time.time()
             move = scoped_event(dict(stage="BREAKEVEN", ref="same", symbol="XAUUSD",
                                      sent=now, move_sl_to="3000"), stream)
@@ -104,7 +167,7 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual((daily["total"], daily["entered"]), (2, 2))
         self.assertEqual({line.split("BUY")[0].strip()[-3:] for line in daily["rows"]}, {"V.2","V.3"})
         self.journal.restart()
-        self.app = application(self.state)
+        self.app = application(self.state, allow_received_market=short)
         for suffix in ("/v2", "/v3"):
             self.assertEqual(self.post(msg, suffix=suffix), "duplicate")
 

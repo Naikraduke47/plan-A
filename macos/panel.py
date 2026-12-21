@@ -332,10 +332,10 @@ class Panel(QWidget):
         self.alert_tip = label("ราคา Entry, TP และ SL มาจาก MT5 • เลือก Once only และ Webhook เท่านั้น",
                                "font-size:13px; color:#516b79;")
         tv.addWidget(self.alert_tip)
-        self.stream_hint = label("PlanB V.2 และ V.3 ใช้ Webhook เดียวกันเมื่อข้อความขึ้นต้นด้วย PlanB-Version")
+        self.stream_hint = label("PlanB V.2 และ V.3 ใช้ URL เดียวเมื่อส่งชื่อรุ่น • Market ที่ไม่มีเวลาส่งจะใช้เวลารับ จึงตรวจความล่าช้าก่อนถึงเครื่องไม่ได้")
         tv.addWidget(self.stream_hint)
         self.streams, stream_box = disclosure(tv, "ตัวเลือกสำหรับ Indicator เดิมที่ไม่ส่งชื่อรุ่น")
-        stream_box.addWidget(label("ใช้ URL แยกเฉพาะรุ่นที่ไม่มี PlanB-Version • อย่าเปิด Alert ซ้ำ"))
+        stream_box.addWidget(label("ไม่ต้องแก้โค้ด • คัดลอก URL ให้ตรงรุ่น ใช้เพียงหนึ่ง Alert ต่อรุ่น"))
         buttons(stream_box, ("copy_v2", "คัดลอก Webhook V.2", lambda: self.send("copy_v2")),
                 ("copy_v3", "คัดลอก Webhook V.3", lambda: self.send("copy_v3")))
         buttons(tv, ("end_test", "ปิดตัวรับทดสอบ", self.halt))
@@ -976,6 +976,7 @@ class Panel(QWidget):
         dialog = QMessageBox(QMessageBox.Warning, "ยืนยันบัญชีเงินจริง",
                              f"{self.state['account']}  /  CastleMarket-Server  /  GOLD\n"
                              "บอทจะส่งออเดอร์อัตโนมัติและอาจทำให้สูญเสียเงินได้\n"
+                             "Market ที่ระบุรุ่นแต่ไม่มีเวลาส่งใช้เวลารับ ตรวจความล่าช้าต้นทางไม่ได้\n"
                              "แต่ละสัญญาณใหม่เปิดเพิ่มได้ แม้มีไม้บอท ไม้มือ หรือ Pending ค้างอยู่\n"
                              f"จัดการ CANCEL / BREAKEVEN {'เปิด' if self.next_manage else 'ปิด'}\n"
                              "ตรวจล็อตใน Alert แล้วยืนยันเฉพาะรอบนี้ภายใน 90 วินาที",

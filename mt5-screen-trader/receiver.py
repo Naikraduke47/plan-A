@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import sqlite3
+import time
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
@@ -97,7 +98,7 @@ def reply(start, status, result, mode="record-only"):
     return [body]
 
 
-def application(state, *, on_probe=None):
+def application(state, *, on_probe=None, allow_received_market=False):
     private_path = route(state).encode()
     routes = {**planb.VERSION_PATHS, "": ""}
     journal = Journal(state / "alerts.sqlite3")
@@ -107,6 +108,7 @@ def application(state, *, on_probe=None):
             id INTEGER PRIMARY KEY, received_utc REAL NOT NULL, reason TEXT NOT NULL)""")
 
     def handle(env, start):
+        received = time.time()
         path = env.get("PATH_INFO", "")
         if path == "/healthz" and env["REQUEST_METHOD"] == "GET":
             with closing(journal.connect()) as db:
@@ -144,6 +146,10 @@ def application(state, *, on_probe=None):
                     outcome, mode = journal.receipt(planb.scoped_signal(market_alert, version), "desktop")
                     return reply(start, "200 OK", outcome, "record-only" if mode == "capture" else mode)
                 observed = planb.parse_message(obj)
+                if allow_received_market and version and observed["stage"] == "SIGNAL":
+                    signal = planb.received_market(observed, SYMBOL, version, received)
+                    outcome, mode = journal.receipt(signal, "desktop")
+                    return reply(start, "200 OK", outcome, "record-only" if mode == "capture" else mode)
                 planb.record(journal, planb.scoped_event(observed, version))
                 return reply(start, "200 OK", "planb_observed_" + observed["stage"].lower())
             if not isinstance(obj, dict):

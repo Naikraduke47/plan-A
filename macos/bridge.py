@@ -268,7 +268,7 @@ class Bridge:
             raise ValueError("receiver busy")
         with mt5_worker.worker_lock(STATE):
             self.picker.clear()
-            server = create_server(receiver.application(STATE), map=self.channels, **receiver.server_options())
+            server = create_server(receiver.application(STATE, allow_received_market=True), map=self.channels, **receiver.server_options())
             self.server = server
             Journal(DB).restart()
             self.serving = threading.Thread(target=server.run, daemon=True)
