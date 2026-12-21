@@ -26,6 +26,10 @@ class Release:
 
 
 def newer_release(data):
+    import update_kit
+    update = update_kit.select(data, "Windows", VERSION)
+    if update:
+        return update
     tag = data["tag_name"]
     if (data["draft"] is not False or data["prerelease"] is not False
             or not re.fullmatch(r"v?[0-9]{1,5}(?:\.[0-9]{1,5}){2}", tag)):

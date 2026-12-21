@@ -19,6 +19,8 @@ from panel_state import run_control
 from receiver import STATE, check_tunnel
 from planb import VERSION_PATHS
 from releases import VERSION, download
+import update_kit
+import windows_update
 
 HERE = Path(__file__).resolve().parent
 SHELL = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
@@ -109,6 +111,9 @@ def task(action, test_id, release, since=0):
         run_script("start-receiver.ps1","-RecordOnly",*extra)
         return "เปิดรับแบบบันทึกเท่านั้น คัดลอก URL และข้อความ TEST ทีละรายการ"
     if action == "download" and release:
+        if isinstance(release, update_kit.Update):
+            windows_update.install(release, STATE)
+            return True
         file = download(release, STATE.parent / "Updates" / release.version)
         os.startfile(file.parent)
         return "ตรวจ SHA-256 ผ่านแล้ว ปิดแอปก่อนเปิดตัวติดตั้งด้วยตนเอง"
@@ -339,8 +344,8 @@ class SetupPanel:
         note("รุ่นบนเครื่อง " + VERSION)
         note("", parent.update_text)
         button("ตรวจรุ่นใหม่จาก GitHub","update")
-        button("ดาวน์โหลดรุ่นใหม่และเปิดโฟลเดอร์","download")
-        note("ตรวจเมื่อเปิดแอป ดาวน์โหลดเมื่อกดเท่านั้น ตรวจ SHA-256 ก่อนบันทึก ผู้ใช้เลือกติดตั้งเอง")
+        self.upgrade = button("อัปเดตและเปิดใหม่","download")
+        note("หยุดบอทและปิดตัวรับก่อนอัปเดต บัญชี การตั้งค่า และประวัติจะอยู่ครบ")
         button("ตรวจและซ่อมส่วนประกอบ","repair")
         note("หากแอปเปิดไม่ได้ ให้ปิดโปรแกรมแล้วเปิด ติดตั้ง Windows.cmd จาก ZIP ที่แตกครบชุด หรือตัวติดตั้ง EXE อีกครั้ง")
         tk.Button(w,text="กลับหน้าหลัก",command=self.close,relief="flat",bg=INK,fg="white").pack(side="bottom",fill="x")
@@ -367,6 +372,18 @@ class SetupPanel:
         if self.pending:
             return
         self.check_after = None
+        if key == "download":
+            asset = self.parent.release
+            if not asset or not windows_update.idle(self.parent.s):
+                self.status.set("ตรวจรุ่นใหม่ หยุดบอทและปิดตัวรับก่อนอัปเดต")
+                return
+            if isinstance(asset, update_kit.Update):
+                if not messagebox.askokcancel("อัปเดต NONG ZUUS",
+                        f"ติดตั้งรุ่น {asset.version} และเปิดแอปใหม่หรือไม่?\nเก็บการตั้งค่าและประวัติเดิม บอทจะหยุดอยู่",
+                        parent=self.window, default="cancel"):
+                    return
+                if self.parent.release != asset or not windows_update.idle(self.parent.s):
+                    return
         if key == "account":
             self.status.set("กำลังตรวจสอบบัญชี MT5…")
             self.check_after = self.parent.last_read
@@ -402,6 +419,8 @@ class SetupPanel:
         else:
             self.pending = self.parent.pool.submit(task,key,self.test_id,self.parent.release,self.test_since)
         self.key = key
+        if key == "download":
+            self.status.set("กำลังตรวจลายเซ็นและเตรียมรุ่นใหม่ กรุณารอสักครู่…")
 
     def copy(self, text):
         self.window.clipboard_clear()
@@ -410,6 +429,10 @@ class SetupPanel:
 
     def refresh(self):
         s = self.parent.s
+        release = getattr(self.parent, "release", None)
+        self.upgrade.configure(
+            text="ดาวน์โหลดตัวติดตั้ง" if release and not isinstance(release, update_kit.Update) else "อัปเดตและเปิดใหม่",
+            state="normal" if release and not self.pending and windows_update.idle(s) else "disabled")
         if self.guide.sync(s):
             return
         identity = s.terminal.identity if (s.mode == "stopped" and s.stop_set and
@@ -463,10 +486,15 @@ class SetupPanel:
                     "switch":"ยืนยันการสลับไม่ได้ ตรวจบัญชีใน MT5 และรีเฟรชก่อนเริ่ม",
                     "receive":"เชื่อมต่อไม่ผ่าน ตรวจ ngrok และ URL เดิม แล้วปิดตัวรับทดสอบ",
                     "repair":"ซ่อมไม่สำเร็จ ให้ปิดแอปแล้วรันตัวติดตั้งอีกครั้ง",
-                    "download":"ดาวน์โหลดหรือตรวจไฟล์ไม่ผ่าน ยังไม่ได้ติดตั้ง"}.get(
+                    "download":"อัปเดตไม่สำเร็จ ยังใช้รุ่นเดิมอยู่ ตรวจเครือข่าย ตัวรับ และพื้นที่ว่าง"}.get(
                     self.key,"ทำรายการไม่สำเร็จ ตรวจสถานะแล้วลองอีกครั้ง"))
             else:
                 result = future.result()
+                if self.key == "download" and result is True:
+                    self.parent.tray.remove()
+                    self.parent.pool.shutdown(wait=False, cancel_futures=True)
+                    self.parent.root.destroy()
+                    return
                 if self.key == "test" and self.checking_id != self.test_id:
                     result = "บัญชีหรือรหัสเปลี่ยน • ส่ง TEST ใหม่ในบัญชีที่ต้องการ"
                 elif self.key == "test" and result.startswith("รับ TEST รอบนี้แล้ว"):

@@ -362,7 +362,7 @@ class Panel(QWidget):
         version.addWidget(label("แสดงเฉพาะรุ่น Mac ที่เผยแพร่บน GitHub", "font-size:13px; color:#516b79;"))
         version.addStretch()
         self.available_release = None
-        self.updating = False
+        self.updating = self.installing = False
         self.update_ready.connect(self.update_result)
         self.downloaded.connect(self.download_result)
         self.test_id = self.api_identity = ""
@@ -433,31 +433,53 @@ class Panel(QWidget):
     def update_result(self, message, release):
         self.updating = False
         self.available_release = release
+        self.download.setText("อัปเดตและเปิดใหม่" if isinstance(release, updates.update_kit.Update) else "ดาวน์โหลด")
         self.release_status.setText(message)
         label = f"อัปเดต • {release.version}" if release else "อัปเดต"
         self.tabs.setTabText(self.tabs.indexOf(self.update_page), label)
         self.render()
 
+    def safe_update(self):
+        s = self.state
+        return (self.phase == "idle" and s.get("health") == "offline" and s.get("mode") == "stopped"
+                and not s.get("management_review"))
+
     def download_update(self):
-        if not self.available_release or self.updating or self.phase != "idle" or self.state.get("health") != "offline":
+        if not self.available_release or self.updating or not self.safe_update():
             return
         asset = self.available_release
+        if isinstance(asset, updates.update_kit.Update):
+            if not question(self, "อัปเดต NONG ZUUS",
+                            f"ติดตั้งรุ่น {asset.version} และเปิดแอปใหม่หรือไม่?\nเก็บการตั้งค่าและประวัติเดิม บอทจะหยุดอยู่"):
+                return
+            if not self.safe_update():
+                return
+            self.installing = True
+            self.setEnabled(False)
         self.updating = True
         self.release_status.setText("กำลังตรวจขนาด SHA-256 และลายเซ็นของตัวติดตั้ง…")
         self.render()
         def run():
             try:
-                path = updates.download(asset, Path.home() / "Downloads" / "NONG ZUUS" / asset.version)
-            except (OSError, ValueError, subprocess.SubprocessError):
+                if isinstance(asset, updates.update_kit.Update):
+                    updates.install_update(asset)
+                    path = True
+                else:
+                    path = updates.download(asset, Path.home() / "Downloads" / "NONG ZUUS" / asset.version)
+            except Exception:
                 path = None
             self.downloaded.emit(path)
         threading.Thread(target=run, daemon=True).start()
 
     def download_result(self, path):
-        self.updating = False
+        self.updating = self.installing = False
+        self.setEnabled(True)
+        if path is True:
+            QApplication.quit()
+            return
         self.render()
         if not path:
-            self.release_status.setText("ดาวน์โหลดหรือตรวจสอบไฟล์ไม่ผ่าน ไม่ได้เปิดตัวติดตั้ง")
+            self.release_status.setText("อัปเดตไม่สำเร็จ ยังใช้รุ่นเดิมอยู่ ตรวจเครือข่าย พื้นที่ว่าง และตัวรับก่อนลองใหม่")
             return
         self.release_status.setText("ตรวจไฟล์แล้ว • บันทึกใน Downloads/NONG ZUUS")
         if self.phase == "idle" and self.state.get("health") == "offline" and question(
@@ -713,7 +735,7 @@ class Panel(QWidget):
                          else "กดตรวจสอบบัญชี MT5 เพื่อดูสิทธิ์จัดการผ่าน API")
         self.chrome.setEnabled(True)
         self.check.setEnabled(not self.updating)
-        self.download.setEnabled(bool(idle and not self.updating and self.available_release))
+        self.download.setEnabled(bool(self.safe_update() and not self.updating and self.available_release))
         self.releases.setEnabled(True)
         recording = self.phase == "record" and bool(self.test_id)
         retrying = bool(s.get("retrying"))
@@ -1082,6 +1104,9 @@ class Panel(QWidget):
             self.render()
 
     def closeEvent(self, event):
+        if self.installing:
+            event.ignore()
+            return
         if self.phase not in ("idle", "error"):
             event.ignore()
             self.showMinimized()
@@ -1104,10 +1129,19 @@ def main():
     app.setApplicationName("NONG ZUUS")
     app.setWindowIcon(QIcon(str(ROOT / "macos" / ICON)))
     SUPPORT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    restart = updates.update_kit.ready()
     global_guard = (SUPPORT / "panel.lock").open("a")
     guard = (ENV / "panel.lock").open("a")
     try:
-        fcntl.flock(global_guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        deadline = time.monotonic() + 60 if restart else 0
+        while True:
+            try:
+                fcntl.flock(global_guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.15)
         fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         QMessageBox.information(None, "NONG ZUUS", "เปิดอยู่แล้ว ดูหน้าต่าง NONG ZUUS ที่ Dock")

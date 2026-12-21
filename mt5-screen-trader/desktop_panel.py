@@ -234,6 +234,8 @@ class Panel:
                               state="normal" if action else "disabled")
 
     def click(self):
+        if getattr(self, 'setup_window', None) and self.setup_window.pending and self.setup_window.key == "download":
+            return
         action = self.action
         if not action or self.pressed != (action, self.s.terminal.identity) or time.monotonic() < self.block_until:
             return
@@ -570,11 +572,26 @@ class Panel:
 
 def main():
     # The named event doubles as a singleton handle and a request to reveal the first window.
-    wake = win32event.CreateEvent(None, False, False, r"Local\NongZuus.DesktopPanel")
-    if win32api.GetLastError() == 183:
-        win32event.SetEvent(wake)
-        return
-    root = tk.Tk()
+    import update_kit
+    root = None
+    if "--after-update" in sys.argv:
+        root = tk.Tk()
+        root.withdraw()
+    restart = update_kit.ready()
+    deadline = time.monotonic() + 60 if restart else 0
+    while True:
+        wake = win32event.CreateEvent(None, False, False, r"Local\NongZuus.DesktopPanel")
+        if win32api.GetLastError() != 183:
+            break
+        if time.monotonic() >= deadline:
+            win32event.SetEvent(wake)
+            return
+        win32api.CloseHandle(wake)
+        time.sleep(0.15)
+    if root is None:
+        root = tk.Tk()
+    else:
+        root.deiconify()
     Panel(root, wake)
     root.mainloop()
 

@@ -7,7 +7,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = """signals.py planb.py entry_price.py trade_policy.py order_management.py receiver.py
-releases.py VERSION QUICKSTART-2.md test_portable_policy.py test_planb.py test_planb_examples.py
+releases.py update_kit.py VERSION QUICKSTART-2.md test_portable_policy.py test_planb.py test_planb_examples.py
 test_releases.py test_fixtures/planb_examples.txt""".split()
 
 

@@ -141,6 +141,25 @@ class PanelTest(unittest.TestCase):
                 p.render()
                 self.assertFalse(p.start.isEnabled())
 
+    def test_update_while_running_or_receiving_is_blocked(self):
+        from update_kit import Update
+        p = self.p
+        p.update_result("available",Update("90.0.0","Mac",None,None))
+        self.assertEqual(p.download.text(),"อัปเดตและเปิดใหม่")
+        with patch("panel.question", return_value=False) as ask:
+            for mode,health in (("running","demo"),("stopped","record-only"),("review","offline")):
+                p.state.update(mode=mode,health=health)
+                p.render()
+                self.assertFalse(p.download.isEnabled())
+                p.download_update()
+                ask.assert_not_called()
+            p.state.update(mode="stopped",health="offline")
+            p.render()
+            self.assertTrue(p.download.isEnabled())
+            p.download_update()
+            ask.assert_called_once()
+            self.assertFalse(p.installing)
+
     def test_v2_tabs_and_account_control(self):
         p = self.p
         p.render()

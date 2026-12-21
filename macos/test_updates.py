@@ -140,6 +140,27 @@ class InstallTest(unittest.TestCase):
                     self.assertEqual(data.read_text(), "unchanged")
             self.assertEqual(sorted(f.read_text() for f in home.glob("versions/*/VERSION")), ["new", "old"])
 
+    def test_failed_restart_restores_both_launchers(self):
+        import distribution
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            with patch.object(Path,"home",return_value=home), patch.object(install,"SUPPORT",home):
+                for i in (1,2):
+                    root = home/"versions"/str(i)
+                    (root/"macos").mkdir(parents=True)
+                    (root/"macos/VERSION").write_text(f"1.0.{i}")
+                    (root/"macos/NongZuus.icns").write_bytes(b"icon")
+                    if i == 1:
+                        install.activate(root)
+                        paths = distribution.icon_files()+[home/"launcher.json"]
+                        before = [p.read_bytes() for p in paths]
+                    else:
+                        def fail():
+                            raise OSError("child failed")
+                        with self.assertRaises(OSError):
+                            install.activate(root, commit=fail)
+                        self.assertEqual([p.read_bytes() for p in paths],before)
+
     def test_missing_dependencies_can_resume_without_partial_deploy(self):
         from contextlib import redirect_stdout
         import sys

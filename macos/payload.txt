@@ -58,6 +58,7 @@ mt5-screen-trader/planb_rehearsal.py
 mt5-screen-trader/preview_orders.py
 mt5-screen-trader/receiver.py
 mt5-screen-trader/releases.py
+mt5-screen-trader/update_kit.py
 mt5-screen-trader/self_service.py
 mt5-screen-trader/session_confirmation.py
 mt5-screen-trader/setup_panel.py

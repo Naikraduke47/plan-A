@@ -266,8 +266,8 @@ class Guided(unittest.TestCase):
         self.enterContext(patch.object(time,"sleep",side_effect=sleep))
         callback = Mock()
         app = receiver.application(sandbox,on_probe=callback)
-        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         def post(message,media):
+            stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             body = message.replace("{{ticker}}","XAUUSD").replace("{{timenow}}",stamp).replace("{{close}}","3000").encode()
             env = {"HTTP_HOST":"test.invalid","PATH_INFO":receiver.route(sandbox),"REMOTE_ADDR":min(receiver.SENDERS),
                    "wsgi.url_scheme":"https","REQUEST_METHOD":"POST","CONTENT_TYPE":media,

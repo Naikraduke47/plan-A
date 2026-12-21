@@ -12,7 +12,11 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 
-from runtime import ROOT
+import sys
+from runtime import ROOT, CORE
+
+sys.path.append(str(CORE))
+import update_kit
 
 VERSION = (ROOT / "macos" / "VERSION").read_text(encoding="ascii").strip()
 REPO = "Naikraduke47/plan-A"
@@ -31,6 +35,9 @@ class Asset:
 
 
 def select_release(data, machine):
+    update = update_kit.select(data, "Mac", VERSION)
+    if update:
+        return f"มีรุ่น {update.version} พร้อมติดตั้ง", update
     tag = data["tag_name"]
     if (data["draft"] is not False or data["prerelease"] is not False
             or not re.fullmatch(r"v?[0-9]{1,5}(?:\.[0-9]{1,5}){2}", tag)):
@@ -102,3 +109,21 @@ def download(asset, directory):
         return target
     finally:
         Path(tmp.name).unlink(missing_ok=True)
+
+
+def install_update(asset):
+    """Run while the current panel owns panel.lock. Profile, Wine prefix and Keychain stay in place."""
+    from tempfile import TemporaryDirectory
+    import install
+
+    def switch(root, py):
+        def activate(commit):
+            install.ensure_idle()
+            install.activate(root, commit=commit)
+        update_kit.handover([py, "-B", "macos/panel.py"], root, activate)
+
+    with install.exclusive(install.SUPPORT / "demo.lock"), TemporaryDirectory() as temp:
+        install.ensure_idle()
+        source = Path(temp).resolve() / "release"
+        update_kit.prepare(asset, source, "Mac", VERSION)
+        install.deploy(source, switch=switch)

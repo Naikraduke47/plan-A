@@ -183,6 +183,36 @@ $timer.Start()
         p.close()
         self.assertFalse(root.tk.call("after","info"))
 
+    def test_update_switch_and_rollback(self):
+        import windows_update as updater
+        from win32com.client import Dispatch
+        desktop = self.base / "Desktop"
+        desktop.mkdir()
+        exe = Path(sys.executable).with_name("pythonw.exe")
+        root = self.base / "รุ่นใหม่"
+        root.mkdir()
+        old = Path(updater.__file__).parent
+        shell = Dispatch("WScript.Shell")
+        path = desktop/"NONG ZUUS..lnk"
+        link = shell.CreateShortcut(str(path))
+        link.TargetPath = str(exe)
+        link.WorkingDirectory = str(old)
+        link.Arguments = f'-B "{old / "bot_status.py"}"'
+        link.IconLocation = str(exe)+",0"
+        link.Save()
+        reg = "Software\\NongZuusTest-" + uuid.uuid4().hex
+        def failure():
+            raise OSError("interrupted")
+        with patch.object(updater,"UNINSTALL",reg), patch.object(updater,"register"):
+            original = path.read_bytes()
+            with self.assertRaises(OSError):
+                updater.switch(root,exe,desktop,failure)
+            self.assertEqual(original,path.read_bytes())
+            updater.switch(root,exe,desktop,lambda: None)
+            self.assertEqual(Path(shell.CreateShortcut(str(path)).WorkingDirectory),root)
+        for mode,health in [("running","demo"),("review","offline"),("stopped","record-only")]:
+            self.assertFalse(updater.idle(Obj(mode=mode,health=health,details={})))
+
     def test_zip_install_reinstall_and_both_removal_paths(self):
         # Replace dialogs, dependencies, worker status, Desktop, registry path and launch only
         # inside this disposable copy. The actual shortcut, manifest and removal logic run.

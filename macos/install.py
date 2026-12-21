@@ -40,7 +40,7 @@ def setup(root):
     return py
 
 
-def activate(root):
+def activate(root, commit=None):
     import setup as mac_setup
     from distribution import icon_files, fingerprint, record
     check(SUPPORT / "launcher.json")
@@ -72,7 +72,17 @@ def activate(root):
         mac_setup.ROOT = root
         mac_setup.shortcut()
         marker.write_text(json.dumps([fingerprint(path) for path in paths]))
-        marker.replace(SUPPORT / "launcher.json")
+        saved = previous_manifest.read_bytes() if previous_manifest.exists() else None
+        marker.replace(previous_manifest)
+        if commit:
+            try:
+                commit()
+            except Exception:
+                if saved is None:
+                    previous_manifest.unlink()
+                else:
+                    previous_manifest.write_bytes(saved)
+                raise
     except Exception:
         for path, data in zip(paths, previous):
             if data is not None:
@@ -90,7 +100,7 @@ def activate(root):
         mac_setup.ROOT = original
 
 
-def deploy(source):
+def deploy(source, *, switch=None):
     destination = SUPPORT / "versions"
     check(destination)
     destination.mkdir(mode=0o700, exist_ok=True)
@@ -101,7 +111,10 @@ def deploy(source):
         for name in payload(source):
             if digest(root / name) != digest(source / name):
                 raise ValueError("incomplete installation")
-        activate(root)
+        if switch:
+            switch(root, py)
+        else:
+            activate(root)
     except Exception:
         # A partially prepared private runtime is still removable by the owner.
         from distribution import receipt, record
