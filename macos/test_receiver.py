@@ -16,6 +16,12 @@ class LocalIngress(unittest.TestCase):
             os.environ["LOCALAPPDATA"] = tmp
             import bridge
             import receiver
+            import socket
+            with socket.socket() as local:
+                local.bind(("127.0.0.1",0))
+                port = local.getsockname()[1]
+            self.enterContext(patch.object(receiver,"PORT",port))
+            self.enterContext(patch.object(bridge.bot_status,"PORT",port))
             self.assertTrue(bridge.STATE.is_relative_to(Path(tmp)))
             self.enterContext(patch("bridge.bot_status.clock_status", return_value=(1, "test")))
             identity = "a"*64
@@ -30,7 +36,7 @@ class LocalIngress(unittest.TestCase):
             self.assertFalse(service.status()["active"])
             self.assertIsNone(service.serving)
             service.receive()
-            root = "http://127.0.0.1:8765"
+            root = f"http://127.0.0.1:{port}"
             with urlopen(root + "/healthz", timeout=3) as response:
                 self.assertEqual(json.load(response)["mode"], "record-only")
             with patch.object(receiver, "receiver_public_url", return_value="https://test.invalid"):

@@ -457,7 +457,7 @@ class Panel(QWidget):
             self.installing = True
             self.setEnabled(False)
         self.updating = True
-        self.release_status.setText("กำลังตรวจขนาด SHA-256 และลายเซ็นของตัวติดตั้ง…")
+        self.release_status.setText("กำลังตรวจไฟล์และติดตั้งรุ่นใหม่ อาจใช้เวลาสักครู่…")
         self.render()
         def run():
             try:
@@ -1129,6 +1129,8 @@ def main():
     app.setApplicationName("NONG ZUUS")
     app.setWindowIcon(QIcon(str(ROOT / "macos" / ICON)))
     SUPPORT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if "--after-update" in sys.argv:
+        wine_env()
     restart = updates.update_kit.ready()
     global_guard = (SUPPORT / "panel.lock").open("a")
     guard = (ENV / "panel.lock").open("a")

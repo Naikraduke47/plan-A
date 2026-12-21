@@ -156,6 +156,7 @@ def unpack(body, root, platform, version):
 
 def prepare(update, root, platform, current):
     if (not isinstance(update, Update) or update.platform != platform
+            or not re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,5}){2}", update.version)
             or tuple(map(int, update.version.split("."))) <= tuple(map(int, current.split(".")))):
         raise ValueError("wrong platform or stale release")
     body = fetch(update.archive)
@@ -175,7 +176,9 @@ def ready():
     """A child started by an updater must wait until the parent commits the switch."""
     if "--after-update" not in sys.argv:
         return False
+    # The old process closes its read end after the handshake.
     print("ZUUS-READY", flush=True)
+    sys.stdout = open(os.devnull, "w")
     if sys.stdin.readline().strip() != "GO":
         raise SystemExit(1)
     return True

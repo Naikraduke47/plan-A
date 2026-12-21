@@ -34,8 +34,19 @@ def ensure_idle():
 def setup(root):
     py = root / ".venv/mac/bin/python"
     subprocess.run([sys.executable, "-m", "venv", ".venv/mac"], cwd=root, check=True)
-    subprocess.run([py, "-m", "pip", "install", "-r", "macos/requirements.txt"], cwd=root, check=True)
-    subprocess.run([py, "-B", "macos/setup.py", "--stage"], cwd=root, check=True)
+    subprocess.run([py, "-m", "pip", "install", "--disable-pip-version-check", "--no-input",
+                    "--only-binary=:all:", "-r", "macos/requirements.txt"], cwd=root, check=True, timeout=420)
+    # Reuse only pinned installer downloads, never application data. setup.py
+    # revalidates every digest before extracting and fetches missing files.
+    import shutil
+    cache = ROOT / ".venv/cache"
+    if cache.is_dir() and not cache.is_symlink():
+        target = root / ".venv/cache"
+        target.mkdir(exist_ok=True)
+        for file in cache.iterdir():
+            if file.suffix in (".whl", ".zip") and not file.is_symlink() and file.is_file():
+                shutil.copyfile(file, target / file.name)
+    subprocess.run([py, "-B", "macos/setup.py", "--stage"], cwd=root, check=True, timeout=420)
     (root / ".venv/panel.lock").touch()
     return py
 
