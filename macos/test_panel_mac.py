@@ -180,6 +180,14 @@ class PanelTest(unittest.TestCase):
         p.state.update(test_id=p.test_id, connected=True)
         p.render()
         self.assertFalse(p.streams.isHidden())
+        self.assertFalse(p.stream_hint.isHidden())
+        self.assertFalse(p.streams.isChecked())
+        with patch("panel.QApplication.clipboard") as clip:
+            p.copy.click()
+            p.send.assert_called_with("copy")
+            self.reply("copy", "https://test.invalid/tv/example")
+            clip.return_value.setText.assert_called_once_with("https://test.invalid/tv/example")
+            self.assertIn("PlanB", p.note.text())
         p.streams.click()
         with patch("panel.QApplication.clipboard") as clip:
             for version in ("v2","v3"):

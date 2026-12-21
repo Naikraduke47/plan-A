@@ -132,6 +132,7 @@ def application(state, *, on_probe=None):
             body = env["wsgi.input"].read(size).decode("utf-8-sig")
             obj = json.loads(body, object_pairs_hook=unique_keys) if media == "application/json" else body
             if isinstance(obj, str):
+                obj, version = planb.split_version(obj, version)
                 order_test = planb.parse_order_test(obj, SYMBOL)
                 if order_test is not None:
                     if version:

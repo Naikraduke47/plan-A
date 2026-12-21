@@ -332,8 +332,10 @@ class Panel(QWidget):
         self.alert_tip = label("ราคา Entry, TP และ SL มาจาก MT5 • เลือก Once only และ Webhook เท่านั้น",
                                "font-size:13px; color:#516b79;")
         tv.addWidget(self.alert_tip)
-        self.streams, stream_box = disclosure(tv, "Webhook แยก PlanB V.2 และ V.3")
-        stream_box.addWidget(label("ใช้หนึ่ง URL ต่อรุ่น แทน URL เดิม • ถ้าทั้งสองรุ่นส่งสัญญาณ อาจเปิด 2 ไม้"))
+        self.stream_hint = label("PlanB V.2 และ V.3 ใช้ Webhook เดียวกันเมื่อข้อความขึ้นต้นด้วย PlanB-Version")
+        tv.addWidget(self.stream_hint)
+        self.streams, stream_box = disclosure(tv, "ตัวเลือกสำหรับ Indicator เดิมที่ไม่ส่งชื่อรุ่น")
+        stream_box.addWidget(label("ใช้ URL แยกเฉพาะรุ่นที่ไม่มี PlanB-Version • อย่าเปิด Alert ซ้ำ"))
         buttons(stream_box, ("copy_v2", "คัดลอก Webhook V.2", lambda: self.send("copy_v2")),
                 ("copy_v3", "คัดลอก Webhook V.3", lambda: self.send("copy_v3")))
         buttons(tv, ("end_test", "ปิดตัวรับทดสอบ", self.halt))
@@ -685,7 +687,7 @@ class Panel(QWidget):
                 self.phase = "arming"
             elif action in ("copy", "copy_v2", "copy_v3") and self.phase == "record":
                 QApplication.clipboard().setText(result)
-                target = "TEST" if action == "copy" else "PlanB V." + action[-1]
+                target = "TEST และ PlanB" if action == "copy" else "PlanB V." + action[-1]
                 self.note.setText(f"คัดลอก URL สำหรับ {target} แล้ว • วางในช่อง Webhook ของ TradingView เท่านั้น")
             self.render()
 
@@ -734,6 +736,7 @@ class Panel(QWidget):
                                      not s.get("management_review") and s.get("mode") == "stopped"))
         self.record.setEnabled(bool(idle and s.get("identity") and not s.get("issue") and not self.check_required
                                     and s.get("mode") == "stopped" and s.get("stop_set") and not s.get("management_review")))
+        self.stream_hint.setVisible(recording)
         self.streams.setVisible(recording)
         if not recording:
             self.streams.setChecked(False)

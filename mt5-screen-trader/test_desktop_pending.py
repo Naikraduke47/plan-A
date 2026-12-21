@@ -91,6 +91,37 @@ class PendingSessionTests(unittest.TestCase):
         self.assertEqual(self.form.setup_stop.call_args.args[0].lots, "0.28")
         self.assertEqual(self.status(), ["placed", "skipped"])
 
+    def test_shared_url_pine_prep_two_streams_four_deliveries_two_orders(self):
+        import io
+        from concurrent.futures import ThreadPoolExecutor
+        import receiver
+        from activity import read_events
+        state = self.journal.path.parent
+        with patch.object(receiver, "Journal", return_value=self.journal):
+            app = receiver.application(state)
+        url = receiver.route(state)
+        self.journal.desktop_update("a"*32, self.bar-1, "running",
+                                    {"account_key":self.target.identity}, "demo")
+        self.match.side_effect = [987, 988]
+        def deliver(version):
+            data = (f"PlanB-Version: {version}\n⏳ PREP (SHORT): XAUUSD\n"
+                    "ตั้ง Sell Stop (ราคา Bid): 3000\nSL: 3010\nTP: 2990\nLot Size: 0.28\n"
+                    f"หมดอายุ: {self.event['expires_thai']} (เวลาไทย) — ไม่เบรกให้ยกเลิก").encode()
+            env = {"PATH_INFO":url, "REMOTE_ADDR":min(receiver.SENDERS), "wsgi.url_scheme":"https",
+                   "REQUEST_METHOD":"POST", "CONTENT_TYPE":"text/plain", "CONTENT_LENGTH":str(len(data)),
+                   "wsgi.input":io.BytesIO(data)}
+            results = []
+            app(env, lambda status, headers: results.append(status))
+            return results
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            self.assertEqual(list(pool.map(deliver, ["V2","V3"]*2)), [["200 OK"]]*4)
+        self.feed.poll(lambda:False)
+        self.assertEqual(self.click.call_count, 2)
+        self.assertEqual(len({c.args[0].tag for c in self.form.setup_stop.call_args_list}), 2)
+        events = read_events(self.journal.path, self.target.identity)
+        self.assertCountEqual([(r.label[:3], r.status) for r in events],
+                              [(v,s) for v in ("V.2","V.3") for s in ("placed","skipped")])
+
     def test_identical_legacy_prep_once_per_version_and_bar(self):
         self.match.side_effect = [987, 988]
         for version in ("v2", "v3", "v2", "v3"):

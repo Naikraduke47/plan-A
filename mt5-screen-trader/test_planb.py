@@ -92,6 +92,28 @@ class PlanBReceiverTests(unittest.TestCase):
         self.assertEqual([(r["version"], r["ref"]) for r in self.receipts()],
                          [("v2","v2@same")]*3 + [("v3","v3@same")]*3)
 
+    def test_pine_header_management_and_json_string_use_same_reference_as_old_url(self):
+        from datetime import datetime, timezone
+        stamp = datetime.now(timezone.utc).isoformat()
+        for v in ("V2", "V3"):
+            for text in (PREP, "CANCEL Buy Stop: XAUUSD ราคา 3789.66 ไม่ถูกเบรก → ยกเลิกออเดอร์",
+                         "BREAKEVEN: XAUUSD Reached 1R Move SL to Entry: 3789.66"):
+                msg = f"PlanB-Version: {v}\r\n{text}\nRef-ID: same\nSent-At: {stamp}"
+                self.assertEqual(self.post(json.dumps(msg), "application/json")[0], "200")
+        self.assertEqual([(r["version"], r["ref"]) for r in self.receipts()],
+                         [("v2","v2@same")]*3 + [("v3","v3@same")]*3)
+
+    def test_unknown_mixed_or_mismatched_versions_fail_before_recording(self):
+        for header in ("PlanB-Version: V4", "PlanB-Version:", "PlanB-Version: V2 extra",
+                       "PlanB-Version: V2\nPlanB-Version: V3", "PlanB-Version: V2\nPlanB-Version: V2"):
+            self.assertEqual(self.post(header + "\n" + PREP)[0], "400")
+        self.assertEqual(self.post("PlanB-Version: V2\n" + FILLED + "\n\nPlanB-Version: V3\n" + EXIT)[0], "400")
+        self.path += "/v2"
+        self.assertEqual(self.post("PlanB-Version: V3\n" + PREP)[0], "400")
+        self.assertEqual(self.receipts(), [])
+        self.assertEqual(self.post("PlanB-Version: V2\n" + PREP)[0], "200")
+        self.assertEqual(self.receipts()[0]["version"], "v2")
+
     def test_december_9_sequence_and_replayed_fill_never_queue(self):
         for text in (PREP, FILLED, EXIT, FILLED):
             status, response = self.post(text)

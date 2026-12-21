@@ -14,6 +14,22 @@ BAR_SECONDS = 180
 VERSION_PATHS = {"v2": "/v2", "v3": "/v3"}
 
 
+def split_version(body, route_version):
+    """Resolve the optional Pine header once for the whole alert, including same-bar blocks."""
+    text = body.strip()
+    if text.startswith('"') and text.endswith('"'):
+        text = text[1:-1].strip()
+    if not text.startswith("PlanB-Version:"):
+        return body, route_version
+    header, sep, message = text.partition("\n")
+    version = header.removesuffix("\r").removeprefix("PlanB-Version: ").lower()
+    if not sep or not message.strip() or version not in VERSION_PATHS:
+        raise ValueError("invalid PlanB version header")
+    if route_version and version != route_version:
+        raise ValueError("PlanB version and route disagree")
+    return message, version
+
+
 def scoped_signal(signal, version):
     """Use one journal ID for JSON and text. External IDs cannot contain @."""
     if not version:

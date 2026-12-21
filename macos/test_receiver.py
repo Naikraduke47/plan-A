@@ -60,7 +60,8 @@ class LocalIngress(unittest.TestCase):
             signal = ("BUY SIGNAL: XAUUSD Entry: 3000 SL: 2990 TP: 3010 Lot Size: 0.01"
                       f"\nSignal-ID: paired\nSent-At: {datetime.now(timezone.utc).isoformat()}").encode()
             def send_stream(v):
-                r = Request(root + receiver.route(bridge.STATE) + "/" + v, signal,
+                data = f"PlanB-Version: {v.upper()}\n".encode() + signal
+                r = Request(root + receiver.route(bridge.STATE), data,
                             {"Content-Type":"text/plain", "X-Forwarded-For":min(receiver.SENDERS),
                              "X-Forwarded-Proto":"https"})
                 with urlopen(r, timeout=5) as response:

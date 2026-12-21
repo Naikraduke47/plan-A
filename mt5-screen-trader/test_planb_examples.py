@@ -111,6 +111,17 @@ class PlanBExampleTests(unittest.TestCase):
                 self.assertEqual(self.journal.recent(), [])
         self.assertEqual(len(self.receipts()), 17)
 
+    def test_single_url_pine_headers_preserve_all_examples_in_both_versions(self):
+        expected = []
+        for number, body in self.examples():
+            for version in ("V2", "V3"):
+                with self.subTest(example=number, version=version):
+                    status, result = self.post(f"PlanB-Version: {version}\n{body}")
+                    self.assertEqual(status, "200 OK", result)
+                    expected.append(dict(EXPECTED[number], version=version.lower()))
+        self.assertEqual(self.receipts(), expected)
+        self.assertEqual(self.journal.recent(), [])
+
     def test_invalid_mixed_messages_leave_all_receipts_untouched(self):
         examples = dict(self.examples())
         self.assertEqual(self.post(examples[5])[0], "200 OK")

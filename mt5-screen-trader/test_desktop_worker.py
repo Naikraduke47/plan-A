@@ -43,6 +43,12 @@ class DesktopTests(unittest.TestCase):
         return json.loads(b"".join(response))["result"]
 
     def test_concurrent_versioned_market_and_replays_click_once_per_stream(self):
+        self.paired_market(shared=False)
+
+    def test_shared_url_concurrent_market_and_replays_click_once_per_stream(self):
+        self.paired_market(shared=True)
+
+    def paired_market(self, shared):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier
         from entry_report import report
@@ -61,6 +67,8 @@ class DesktopTests(unittest.TestCase):
         gate = Barrier(4)
         def send(path):
             gate.wait(timeout=10)
+            if shared:
+                return (path, self.post(f"PlanB-Version: {path[1:].upper()}\n{msg}"))
             return (path, self.post(msg, suffix=path))
         with ThreadPoolExecutor(max_workers=4) as pool:
             results = list(pool.map(send, ["/v2", "/v3"] * 2))
@@ -128,6 +136,22 @@ class DesktopTests(unittest.TestCase):
                                    suffix="/v3"), "invalid_message")
         self.assertEqual(self.post(msg.replace("before", "v3@before")), "invalid_message")
         self.assertIsNone(self.journal.next("demo"))
+
+    def test_pine_header_alone_cannot_authorize_market_or_a_demo_test(self):
+        from activity import read_events
+        self.journal.desktop_update(self.session, self.now - 1, "running",
+                                    {"account_key": self.target.identity}, "demo")
+        message = self.text("trade", self.now)
+        for version in ("V2", "V3"):
+            prefix = f"PlanB-Version: {version}\n"
+            self.assertEqual(self.post(prefix + message.split("\nSignal-ID:")[0]), "planb_observed_signal")
+            self.assertEqual(self.post(prefix + self.text("late", self.now - 90)), "signal_expired")
+            self.assertEqual(self.post(prefix + message.replace("Signal-ID: trade", "Test-ID: " + "a"*32)),
+                             "invalid_message")
+        self.assertIsNone(self.journal.next("demo"))
+        rows = [r for r in read_events(self.journal.path, self.target.identity) if not r.status]
+        self.assertEqual([r.label[:3] for r in rows], ["V.3","V.2"])
+        self.assertTrue(all("Signal-ID" in r.result for r in rows))
 
     def test_one_order_per_market_event_even_across_formats_with_existing_trades(self):
         from mt5_screen import check_available
