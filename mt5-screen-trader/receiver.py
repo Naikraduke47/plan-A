@@ -99,6 +99,7 @@ def reply(start, status, result, mode="record-only"):
 
 def application(state, *, on_probe=None):
     private_path = route(state).encode()
+    routes = {**planb.VERSION_PATHS, "": ""}
     journal = Journal(state / "alerts.sqlite3")
     planb.initialize(journal)
     with closing(journal.connect()) as db:
@@ -111,7 +112,11 @@ def application(state, *, on_probe=None):
             with closing(journal.connect()) as db:
                 mode = journal.worker_mode(db)
             return reply(start, "200 OK", "online", "record-only" if mode == "capture" else mode)
-        if not hmac.compare_digest(private_path, path.encode("utf-8")):
+        # Select the stream per request, never from the most recent Alert.
+        raw_path = path.encode("utf-8")
+        version = next((v for v, suffix in routes.items()
+                        if hmac.compare_digest(private_path + suffix.encode(), raw_path)), None)
+        if version is None:
             return reply(start, "404 Not Found", "not found")
         if env.get("REMOTE_ADDR") not in SENDERS or env["wsgi.url_scheme"] != "https":
             return reply(start, "403 Forbidden", "source not allowed")
@@ -129,19 +134,26 @@ def application(state, *, on_probe=None):
             if isinstance(obj, str):
                 order_test = planb.parse_order_test(obj, SYMBOL)
                 if order_test is not None:
+                    if version:
+                        raise ValueError("demo tests use the base route")
                     outcome, _ = journal.receipt(order_test, "capture")
                     return reply(start, "200 OK", "planb_test_" + outcome)
                 market_alert = planb.parse_market_alert(obj, SYMBOL)
                 if market_alert is not None:
-                    outcome, mode = journal.receipt(market_alert, "desktop")
+                    outcome, mode = journal.receipt(planb.scoped_signal(market_alert, version), "desktop")
                     return reply(start, "200 OK", outcome, "record-only" if mode == "capture" else mode)
                 observed = planb.parse_message(obj)
-                planb.record(journal, observed)
+                planb.record(journal, planb.scoped_event(observed, version))
                 return reply(start, "200 OK", "planb_observed_" + observed["stage"].lower())
             if not isinstance(obj, dict):
                 raise ValueError("expected a JSON object")
             event = Probe.parse(obj) if obj.get("event") == "TEST" else Signal.parse(obj, SYMBOL)
-            outcome, mode = journal.receipt(event, "capture" if isinstance(event, Probe) else "worker")
+            if version:
+                if isinstance(event, Probe):
+                    raise ValueError("TEST uses the base route")
+                outcome, mode = journal.receipt(planb.scoped_signal(event, version), "desktop")
+            else:
+                outcome, mode = journal.receipt(event, "capture" if isinstance(event, Probe) else "worker")
             if on_probe and isinstance(event, Probe) and (outcome, mode) == ("recorded", "capture"):
                 try:
                     on_probe(env.get("HTTP_HOST"), path)

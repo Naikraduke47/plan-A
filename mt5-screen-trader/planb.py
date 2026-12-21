@@ -11,6 +11,29 @@ from signals import Signal, number
 
 THAI = timezone(timedelta(hours=7))
 BAR_SECONDS = 180
+VERSION_PATHS = {"v2": "/v2", "v3": "/v3"}
+
+
+def scoped_signal(signal, version):
+    """Use one journal ID for JSON and text. External IDs cannot contain @."""
+    if not version:
+        return signal
+    if version not in VERSION_PATHS or not signal.entry:
+        raise ValueError("versioned Market alerts require Entry")
+    source = signal.signal_id.removeprefix("market@")
+    return replace(signal, signal_id=f"market@{version}@{source}")
+
+
+def scoped_event(event, version):
+    if not version:
+        return event
+    if version not in VERSION_PATHS:
+        raise ValueError("unknown PlanB version")
+    event = dict(event, version=version)
+    # Match CANCEL / BREAKEVEN only to an entry in this same stream.
+    if event.get("ref"):
+        event["ref"] = version + "@" + event["ref"]
+    return event
 
 
 def expiry_utc(clock, received, now, bar_seconds=BAR_SECONDS):

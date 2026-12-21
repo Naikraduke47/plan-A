@@ -87,6 +87,19 @@ class SetupTests(unittest.TestCase):
         self.task("receive")
         self.run.assert_not_called()
 
+    def test_copy_stream_urls_requires_verified_base(self):
+        self.s.health = "record-only"
+        key = "k" * 43
+        base = "https://sample.invalid/tv/" + key
+        (self.root/"route.key").write_text(key)
+        (self.root/"webhook-url.txt").write_text(base)
+        with patch.object(setup, "check_tunnel", return_value="ready") as check:
+            for action, suffix in (("url",""), ("url_v2","/v2"), ("url_v3","/v3")):
+                self.assertEqual(self.task(action), ("clipboard", base + suffix))
+            check.return_value = "offline"
+            self.assertNotIsInstance(self.task("url_v2"), tuple)
+            self.assertEqual((self.root/"webhook-url.txt").read_text(), base)
+
     def test_receiver_preserves_existing_url(self):
         self.task("receive")
         self.run.assert_called_once_with("start-receiver.ps1","-RecordOnly")

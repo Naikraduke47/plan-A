@@ -91,6 +91,43 @@ class PendingSessionTests(unittest.TestCase):
         self.assertEqual(self.form.setup_stop.call_args.args[0].lots, "0.28")
         self.assertEqual(self.status(), ["placed", "skipped"])
 
+    def test_identical_legacy_prep_once_per_version_and_bar(self):
+        self.match.side_effect = [987, 988]
+        for version in ("v2", "v3", "v2", "v3"):
+            planb.record(self.journal, planb.scoped_event(self.event, version))
+        self.feed.poll(lambda: False)
+        self.assertEqual(self.status(), ["placed", "placed", "skipped", "skipped"])
+        self.assertEqual(self.click.call_count, 2)
+
+    def test_scoped_refs_match_only_their_own_cancel(self):
+        from trade_policy import bindings, Item, management_target, follow_up
+        self.match.side_effect = [987, 988]
+        prep = dict(self.event, ref="shared", sent=self.bar+1)
+        for version in ("v2", "v3", "v2", "v3"):
+            planb.record(self.journal, planb.scoped_event(prep, version))
+        self.feed.poll(lambda: False)
+        self.assertEqual(self.status(), ["placed", "placed", "skipped", "skipped"])
+        with closing(self.journal.connect()) as db:
+            records = bindings(db, self.target.identity)
+        items = [Item("pending", b.ticket, 0, b.tag, False, b.side, b.lots, b.entry, b.sl, b.tp)
+                 for b in records.values()]
+        for v, ticket in (("v2",987), ("v3",988)):
+            event = planb.scoped_event(dict(prep, stage="CANCEL", sent=self.bar+3), v)
+            target = management_target(items, records, event["ref"])
+            self.assertEqual(target[0].ticket, ticket)
+            self.assertEqual(follow_up(event, target, now=self.bar+3, received=self.bar+3,
+                                       started=self.bar-1), "cancel")
+        with self.assertRaises(ValueError):
+            management_target(items, records, "shared")
+
+    def test_mixed_reference_check_does_not_suppress_other_version(self):
+        self.match.side_effect = [987, 988]
+        for v, data in (("v2", self.event), ("v3", dict(self.event, ref="s", sent=self.bar+1)),
+                        ("v2", dict(self.event, ref="s", sent=self.bar+1))):
+            planb.record(self.journal, planb.scoped_event(data, v))
+        self.feed.poll(lambda: False)
+        self.assertEqual(self.status(), ["placed", "placed", "skipped"])
+
     def test_new_prep_refs_in_same_bar_are_independent(self):
         self.match.side_effect = [987,988]
         for ref in ("a","b","a"):

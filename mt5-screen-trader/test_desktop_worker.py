@@ -34,13 +34,100 @@ class DesktopTests(unittest.TestCase):
         return (f"BUY SIGNAL: XAUUSD\nEntry: 3000\nSL: 2990\nTP: 3010\nLot Size: 0.28\n"
                 f"Signal-ID: {key}\nSent-At: {stamp}")
 
-    def post(self, msg, media="text/plain"):
+    def post(self, msg, media="text/plain", suffix=""):
         body = msg.encode()
-        env = {"PATH_INFO": self.route, "REMOTE_ADDR": min(SENDERS), "wsgi.url_scheme": "https",
+        env = {"PATH_INFO": self.route + suffix, "REMOTE_ADDR": min(SENDERS), "wsgi.url_scheme": "https",
                "REQUEST_METHOD":"POST", "CONTENT_TYPE":media, "CONTENT_LENGTH":str(len(body)),
                "wsgi.input":io.BytesIO(body)}
         response = self.app(env, lambda code, headers: None)
         return json.loads(b"".join(response))["result"]
+
+    def test_concurrent_versioned_market_and_replays_click_once_per_stream(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from entry_report import report
+        from entry_price import DEFAULT_MAX_ADVERSE_POINTS
+        from trade_policy import bindings
+        from contextlib import closing
+        from planb_pending import PendingFeed
+        details = {"account_key": self.target.identity}
+        self.journal.desktop_update(self.session, self.now - 1, "running", details, "demo")
+        broker, form = Mock(), Mock()
+        with patch("planb_pending.local_target", return_value=self.target):
+            PendingFeed(self.journal, broker, self.now - 1)
+        msg = self.text("same", self.now)
+        data = dict(signal_id="same", sent_at=msg.split("Sent-At: ")[1], symbol="GOLD",
+                    side="BUY", lots="0.28", entry=3000, sl=2990, tp=3010)
+        gate = Barrier(4)
+        def send(path):
+            gate.wait(timeout=10)
+            return (path, self.post(msg, suffix=path))
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(send, ["/v2", "/v3"] * 2))
+        for suffix in ("/v2", "/v3"):
+            self.assertCountEqual([r for path,r in results if path == suffix], ["queued", "duplicate"])
+            self.assertEqual(self.post(json.dumps(data), "application/json", suffix), "duplicate")
+            self.assertEqual(self.post(msg.replace("0.28", "0.29"), suffix=suffix),
+                             "signal_id already used with different data")
+        broker.validate.return_value = (SimpleNamespace(bid=2999.9, ask=3000), 0.01)
+        broker.confirm.side_effect = ["order=11 deal=12 position=11", "order=21 deal=22 position=21"]
+        form.click.side_effect = lambda signal, before_dispatch: before_dispatch()
+        for _ in range(2):
+            signal = self.journal.next("demo")
+            process(self.journal, signal, "demo", broker, lambda: form, lambda: False,
+                    desktop_target=self.target, max_adverse_points=DEFAULT_MAX_ADVERSE_POINTS)
+        self.assertIsNone(self.journal.next("demo"))
+        self.assertEqual(form.click.call_count, 2)
+        with closing(self.journal.connect()) as db:
+            owned = bindings(db, self.target.identity)
+            self.assertCountEqual([b.source for b in owned.values()], ["v2@same","v3@same"])
+        from trade_policy import Item, management_target, follow_up
+        from planb import scoped_event
+        items = [Item("open", b.ticket, b.position, b.tag, False, b.side, b.lots, b.entry, b.sl, b.tp)
+                 for b in owned.values()]
+        for stream in ("v2","v3"):
+            now = time.time()
+            move = scoped_event(dict(stage="BREAKEVEN", ref="same", symbol="XAUUSD",
+                                     sent=now, move_sl_to="3000"), stream)
+            target = management_target(items, owned, move["ref"])
+            self.assertEqual(target[1].source, stream + "@same")
+            self.assertEqual(follow_up(move, target, now=now, received=now, started=self.now-1), "protect")
+        daily = report(self.journal.path, self.target.identity, "day")
+        self.assertEqual((daily["total"], daily["entered"]), (2, 2))
+        self.assertEqual({line.split("BUY")[0].strip()[-3:] for line in daily["rows"]}, {"V.2","V.3"})
+        self.journal.restart()
+        self.app = application(self.state)
+        for suffix in ("/v2", "/v3"):
+            self.assertEqual(self.post(msg, suffix=suffix), "duplicate")
+
+    def test_one_version_can_skip_when_second_price_check_moves(self):
+        self.journal.desktop_update(self.session, self.now - 1, "running", {}, "demo")
+        form, broker = Mock(), Mock()
+        broker.confirm.return_value = "order=11 deal=12 position=11"
+        form.click.side_effect = lambda signal, before_dispatch: before_dispatch()
+        for suffix in ("/v3", "/v2"):
+            self.assertEqual(self.post(self.text("same", self.now), suffix=suffix), "queued")
+        for stream, ask in (("v3", 3000), ("v2", 3002.01)):
+            broker.validate.return_value = (SimpleNamespace(bid=2999.9, ask=ask), 0.01)
+            signal = self.journal.next("demo")
+            self.assertEqual(signal.signal_id, f"market@{stream}@same")
+            process(self.journal, signal, "demo", broker, lambda: form, lambda: False,
+                    desktop_target=self.target, max_adverse_points=200)
+        self.assertEqual([r["status"] for r in self.journal.recent()], ["skipped", "filled"])
+        broker.confirm.assert_called_once()
+
+    def test_versioned_routes_keep_unarmed_untimed_and_test_alerts_out_of_queue(self):
+        msg = self.text("before", self.now)
+        self.assertEqual(self.post(msg, suffix="/v2"), "recorded")
+        self.journal.desktop_update(self.session, self.now - 1, "running", {}, "demo")
+        self.assertEqual(self.post(msg, suffix="/v2"), "duplicate")
+        self.assertEqual(self.post(msg, suffix="/v4"), "not found")
+        self.assertEqual(self.post(msg, suffix="/v2/v3"), "not found")
+        self.assertEqual(self.post(msg.split("Signal-ID")[0], suffix="/v2"), "planb_observed_signal")
+        self.assertEqual(self.post(msg.replace("Signal-ID: before", "Test-ID: " + "a"*32),
+                                   suffix="/v3"), "invalid_message")
+        self.assertEqual(self.post(msg.replace("before", "v3@before")), "invalid_message")
+        self.assertIsNone(self.journal.next("demo"))
 
     def test_one_order_per_market_event_even_across_formats_with_existing_trades(self):
         from mt5_screen import check_available

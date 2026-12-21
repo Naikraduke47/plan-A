@@ -332,6 +332,10 @@ class Panel(QWidget):
         self.alert_tip = label("ราคา Entry, TP และ SL มาจาก MT5 • เลือก Once only และ Webhook เท่านั้น",
                                "font-size:13px; color:#516b79;")
         tv.addWidget(self.alert_tip)
+        self.streams, stream_box = disclosure(tv, "Webhook แยก PlanB V.2 และ V.3")
+        stream_box.addWidget(label("ใช้หนึ่ง URL ต่อรุ่น แทน URL เดิม • ถ้าทั้งสองรุ่นส่งสัญญาณ อาจเปิด 2 ไม้"))
+        buttons(stream_box, ("copy_v2", "คัดลอก Webhook V.2", lambda: self.send("copy_v2")),
+                ("copy_v3", "คัดลอก Webhook V.3", lambda: self.send("copy_v3")))
         buttons(tv, ("end_test", "ปิดตัวรับทดสอบ", self.halt))
         self.demo_warning = label("ขั้นนี้ส่งคำสั่งซื้อทองคำ 0.01 ล็อตในบัญชีทดลอง ตรวจผลเปิดและปิดใน MT5",
                                   "color:#8c4c1d;")
@@ -679,9 +683,10 @@ class Panel(QWidget):
                     self.note.setText("ตรวจ HTTPS ผ่านแล้ว คัดลอก Webhook ไปยัง TradingView เพื่อส่ง TEST")
             elif action == "start":
                 self.phase = "arming"
-            elif action == "copy":
+            elif action in ("copy", "copy_v2", "copy_v3") and self.phase == "record":
                 QApplication.clipboard().setText(result)
-                self.note.setText("คัดลอก URL ส่วนตัวแล้ว ใช้ในช่อง Webhook ของ TradingView เท่านั้น")
+                target = "TEST" if action == "copy" else "PlanB V." + action[-1]
+                self.note.setText(f"คัดลอก URL สำหรับ {target} แล้ว • วางในช่อง Webhook ของ TradingView เท่านั้น")
             self.render()
 
     def render(self):
@@ -729,7 +734,11 @@ class Panel(QWidget):
                                      not s.get("management_review") and s.get("mode") == "stopped"))
         self.record.setEnabled(bool(idle and s.get("identity") and not s.get("issue") and not self.check_required
                                     and s.get("mode") == "stopped" and s.get("stop_set") and not s.get("management_review")))
-        self.copy.setEnabled(self.phase == "record" and not retrying)
+        self.streams.setVisible(recording)
+        if not recording:
+            self.streams.setChecked(False)
+        for button in (self.copy, self.copy_v2, self.copy_v3):
+            button.setEnabled(self.phase == "record" and not retrying)
         review = s.get("management_review")
         pending = next_step(s.get("progress", {}), s.get("real"), s.get("configured"))
         self.start.setText("ตรวจผลจัดการไม้" if review else "เริ่มทำงาน")

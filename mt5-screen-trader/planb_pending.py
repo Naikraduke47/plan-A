@@ -32,7 +32,8 @@ def mixed_delivery(db, account, bar, event):
           AND r.received_utc>=? AND r.received_utc<?""", (account, bar, bar + BAR_SECONDS))
     for row in rows:
         prior = json.loads(row[0])
-        if (bool(prior.get('ref')) != bool(event.get('ref'))
+        if (prior.get("version") == event.get("version")
+                and bool(prior.get('ref')) != bool(event.get('ref'))
                 and prior['side'] == event['side'] and prior['symbol'] == event['symbol']
                 and setup_levels(prior) == setup_levels(event)):
             return True
@@ -210,7 +211,8 @@ class PendingFeed:
                 # Legacy PREP has no event ID. Equivalent prices and volume in this
                 # M3 bar are one setup, even when trailing decimal zeros differ.
                 levels = setup_levels(event)
-                key = f"pending@{self.account_key}/{bar}/{event['side']}/" + "/".join(levels)
+                stream = event["version"] + "/" if event.get("version") else ""
+                key = f"pending@{self.account_key}/{stream}{bar}/{event['side']}/" + "/".join(levels)
             if mixed_delivery(db, self.account_key, bar, event):
                 skip("duplicate PREP mixed reference")
                 return

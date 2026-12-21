@@ -17,6 +17,7 @@ from demo_target import SERVER
 from mt5_accounts import AccountError, can_switch, check_management, configured_target, discover, switch_account
 from panel_state import run_control
 from receiver import STATE, check_tunnel
+from planb import VERSION_PATHS
 from releases import VERSION, download
 
 HERE = Path(__file__).resolve().parent
@@ -71,12 +72,14 @@ def task(action, test_id, release, since=0):
         if row and row[1] == test_id:
             return "รับ TEST รอบนี้แล้ว " + row[0] + " • ตรวจ Alert Log ก่อนทำต่อ"
         return "ยังไม่พบ TEST รอบนี้ ตรวจ Alert Log, URL และข้อความ"
-    if action == "url" and s.health == "record-only" and check_tunnel(STATE) == "ready":
+    copy_url = action in ("url", "url_v2", "url_v3")
+    if copy_url and s.health == "record-only" and check_tunnel(STATE) == "ready":
         url = (STATE / "webhook-url.txt").read_text(encoding="utf-8").strip()
         key = (STATE / "route.key").read_text(encoding="ascii")
         if re.fullmatch(r"https://[a-zA-Z0-9.-]+/tv/[a-zA-Z0-9_-]{43}", url) and url.endswith("/"+key):
-            return ("clipboard", url)
-    if action in ("url", "test"):
+            suffix = "" if action == "url" else VERSION_PATHS[action.removeprefix('url_')]
+            return ("clipboard", url + suffix)
+    if copy_url or action == "test":
         return "ตรวจตัวรับทดสอบและ URL ของ ngrok ก่อน"
     if s.health != "offline":
         return "ปิดตัวรับทดสอบก่อนทำขั้นตอนนี้"
@@ -327,6 +330,9 @@ class SetupPanel:
         button("สร้างรหัส TEST ใหม่","new_test")
         button("ปิดตัวรับทดสอบ","stop")
         note("เมื่อเสร็จให้ลบเฉพาะ Alert ทดสอบ คืนช่องทางเดิมรวม Play sound ในหน้าสร้าง Alert ใหม่ แล้วกด Cancel")
+        note("PlanB • เลือก URL ให้ตรงรุ่นแทน URL เดิม หากทั้งสองรุ่นส่งสัญญาณ อาจเปิด 2 ไม้")
+        button("คัดลอก Webhook V.2", "url_v2")
+        button("คัดลอก Webhook V.3", "url_v3")
         self.guide.demo_page(page)
         f = page("update", " อัปเดต ")
         note("รุ่นบนเครื่อง " + VERSION)
@@ -468,6 +474,8 @@ class SetupPanel:
                     self.new_test()
                 if isinstance(result,tuple):
                     self.copy(result[1])
+                    if self.key in ("url_v2", "url_v3"):
+                        self.status.set(f"คัดลอก URL สำหรับ PlanB V.{self.key[-1]} แล้ว • วางในช่อง Webhook ของรุ่นนี้เท่านั้น")
                 else:
                     self.status.set(result)
             if self.guide.sync(s):

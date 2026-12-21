@@ -198,6 +198,12 @@ def read_events(path, account_key, *, orders_only=False, entry_only=False, windo
             label += " STOP"
         if stage in ("CANCEL", "BREAKEVEN"):
             label = stage
+        version = data.get("version")
+        market = re.match(r"market@(v[23])@", str(data.get("signal_id", "")))
+        if market:
+            version = market[1]
+        if version in ("v2", "v3"):
+            label = f"V.{version[1]}  {label}"
         lots = str(data.get("lots", ""))
         if re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,8})?", lots):
             label += "  " + lots + " ล็อต"

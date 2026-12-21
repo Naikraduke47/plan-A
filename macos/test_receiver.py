@@ -37,6 +37,10 @@ class LocalIngress(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     service.handle(dict(action="link",public="https://test.invalid",save=True,identity="b"*64))
                 test_id = service.handle(dict(action="link",public="https://test.invalid",save=True,identity=identity))
+                base = "https://test.invalid" + receiver.route(bridge.STATE)
+                for action, suffix in (("copy",""), ("copy_v2","/v2"), ("copy_v3","/v3")):
+                    self.assertEqual(service.handle(dict(action=action)), base + suffix)
+                self.assertEqual(bridge.URL.read_text(), base)
             self.assertFalse(service.status()["test"])
             req = Request(root + receiver.route(bridge.STATE),
                           json.dumps(dict(event="TEST", signal_id=test_id,
@@ -52,6 +56,20 @@ class LocalIngress(unittest.TestCase):
             for status in ("recorded", "duplicate"):
                 with urlopen(req, timeout=3) as response:
                     self.assertEqual(json.load(response)["result"], status)
+            from concurrent.futures import ThreadPoolExecutor
+            signal = ("BUY SIGNAL: XAUUSD Entry: 3000 SL: 2990 TP: 3010 Lot Size: 0.01"
+                      f"\nSignal-ID: paired\nSent-At: {datetime.now(timezone.utc).isoformat()}").encode()
+            def send_stream(v):
+                r = Request(root + receiver.route(bridge.STATE) + "/" + v, signal,
+                            {"Content-Type":"text/plain", "X-Forwarded-For":min(receiver.SENDERS),
+                             "X-Forwarded-Proto":"https"})
+                with urlopen(r, timeout=5) as response:
+                    return json.load(response)["result"]
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                results = list(pool.map(send_stream, ["v2","v3"] * 2))
+            self.assertCountEqual(results[::2], ["recorded","duplicate"])
+            self.assertCountEqual(results[1::2], ["recorded","duplicate"])
+            self.assertIsNone(receiver.Journal(bridge.DB).next("demo"))
             service.update_tunnel("unavailable")
             paused = service.status()
             self.assertEqual(paused["test_id"], test_id)

@@ -79,6 +79,19 @@ class PlanBReceiverTests(unittest.TestCase):
         with closing(self.journal.connect()) as db:
             return [json.loads(row[0]) for row in db.execute("SELECT event_json FROM planb_receipts ORDER BY id")]
 
+    def test_scoped_prep_routes_are_exact_and_keep_ref_and_source_together(self):
+        from datetime import datetime, timezone
+        stamp = datetime.now(timezone.utc).isoformat()
+        base = self.path
+        for v in ("v2","v3"):
+            self.path = base + "/" + v
+            self.assertEqual(self.post(PREP, remote="192.0.2.1")[0], "403")
+            for body in (PREP, "CANCEL Buy Stop: XAUUSD ราคา 3789.66 ไม่ถูกเบรก → ยกเลิกออเดอร์",
+                         "BREAKEVEN: XAUUSD Reached 1R Move SL to Entry: 3789.66"):
+                self.assertEqual(self.post(body + f"\nRef-ID: same\nSent-At: {stamp}")[0], "200")
+        self.assertEqual([(r["version"], r["ref"]) for r in self.receipts()],
+                         [("v2","v2@same")]*3 + [("v3","v3@same")]*3)
+
     def test_december_9_sequence_and_replayed_fill_never_queue(self):
         for text in (PREP, FILLED, EXIT, FILLED):
             status, response = self.post(text)

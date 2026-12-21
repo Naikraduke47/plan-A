@@ -174,6 +174,27 @@ class PanelTest(unittest.TestCase):
         self.assertFalse(p.manage.isChecked())
         self.assertFalse(p.manage.isEnabled())
 
+    def test_planb_urls_are_separate_and_only_available_in_record_mode(self):
+        p = self.p
+        p.phase, p.test_id = "record", "current"
+        p.state.update(test_id=p.test_id, connected=True)
+        p.render()
+        self.assertFalse(p.streams.isHidden())
+        p.streams.click()
+        with patch("panel.QApplication.clipboard") as clip:
+            for version in ("v2","v3"):
+                action = "copy_" + version
+                getattr(p, action).click()
+                p.send.assert_called_with(action)
+                url = "https://test.invalid/tv/example/" + version
+                self.reply(action, url)
+                clip.return_value.setText.assert_called_with(url)
+                self.assertIn("V." + version[1], p.note.text())
+        p.phase = "idle"
+        p.render()
+        self.assertTrue(p.streams.isHidden())
+        self.assertFalse(p.copy_v2.isEnabled() or p.copy_v3.isEnabled())
+
     def test_copy_test_requires_quote_for_current_round(self):
         import json
         p = self.p

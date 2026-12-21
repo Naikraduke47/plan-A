@@ -20,6 +20,7 @@ import mt5_worker
 import panel_state
 import entry_report
 import receiver
+from planb import VERSION_PATHS
 from receiver import STATE
 from signals import Journal
 
@@ -438,9 +439,10 @@ class Bridge:
                 self.since = time.time()
                 self.test_id = f"tv-test-{secrets.randbits(96):029d}"
                 return self.test_id
-        elif action == "copy" and self.address:
+        elif action in ("copy", "copy_v2", "copy_v3") and self.address and not self.worker:
             self.link(self.address, False)
-            return self.address + receiver.route(STATE)
+            suffix = "" if action == "copy" else VERSION_PATHS[action.removeprefix('copy_')]
+            return self.address + receiver.route(STATE) + suffix
         elif action == "start":
             self.start(msg["identity"], msg.get("manage", False))
         elif action == "approve" and self.challenge and msg.get("challenge") == self.challenge:
