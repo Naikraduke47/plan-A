@@ -10,7 +10,7 @@ On Windows x64 with Python 3.14 and the .NET Framework 4.x compiler, run `py -3.
 
 Each installation extracts to a fresh per-user version directory. The virtual environment, local account configuration and receiver journal are shared across upgrades. This build has no automatic rollback. Test initial installation and upgrades on disposable Windows profiles before distribution. Confirm the stop state, separate user credentials, form previews, record-only TEST, account switching and an authorized demo run including duplicate alerts and broker rejections.
 
-Sign the final binary before public distribution. The app looks for a stable GitHub Release tagged vX.Y.Z with asset NONG-ZUUS-Setup.exe and the corresponding SHA-256 digest. The build does not publish a release or install anything.
+Sign any EXE before public distribution. The Windows build alone does not publish the app updates. Follow the [release checklist](../RELEASE.md) for every update to main.
 
 ## Publishing app updates
 

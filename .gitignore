@@ -36,3 +36,23 @@ ngrok.yaml
 !.env.example
 *.pem
 *.pfx
+# Never ship private data, indicators or local signing material
+customer/
+customers/
+private/
+setup-history/
+*.pine
+*.pine.*
+*.pinescript
+*.pinescript.*
+*Indicator*.txt
+*indicator*.txt
+PlanB-V*-Market.txt
+*.p12
+*.key
+*.mobileprovision
+*.keystore
+*.zip
+*.dmg
+*.exe
+*.sig
