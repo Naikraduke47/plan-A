@@ -4,6 +4,7 @@ import time
 import tkinter as tk
 from tkinter import messagebox
 
+from setup_history import test_proof, windows_receipt
 from self_service import (FORMS, PASS, WAIT, FIX, DemoNotReady, Progress, demo_once, diagnostics,
                           rehearse, safe_report, stamp, stopped)
 
@@ -53,7 +54,7 @@ class SetupGuide:
             b = self.button(f, "", lambda tab=key: self.show(tab))
             b.configure(anchor="w", padx=10)
             self.steps.append(b)
-        self.line(f, "จำผลแยกตามบัญชีและรุ่นโปรแกรม • เปิดใหม่ให้ใช้ TEST ใหม่เสมอ "
+        self.line(f, "จำผลข้ามรุ่นตามบัญชีและ Webhook • ใช้ TEST ใหม่เมื่อทดสอบเดโมหนึ่งไม้ "
                      "ขั้น 7 เลือกข้ามได้ บอทจะยังหยุดอยู่")
         self.button(f, "เสร็จสิ้น • กลับหน้าหลัก", self.complete, True)
         f = page("check", " ตรวจระบบ ")
@@ -129,6 +130,10 @@ class SetupGuide:
             self.clear_checks()
         self.last_health = s.health
         h = self.history
+        if p.verified_id:
+            proof = test_proof(self.state, h.identity)
+            if not proof or proof.identity != p.probe_scope:
+                p.new_test()
         verified = p.verified_id == p.test_id and s.health == "record-only"
         self.probe.configure(text=("รับแล้ว • " if verified else "รหัสรอบนี้ • ") + p.test_id)
         ready = bool(stopped(s, h.identity, "offline") and not s.terminal.real and not p.pending and not p.api_check)
@@ -138,23 +143,26 @@ class SetupGuide:
                                     and not s.terminal.real and not s.terminal.issue else "disabled")
         if not p.pending:
             hint = ("เลือกเดโมที่ผูกครั้งแรก" if s.terminal.real or s.terminal.issue else
-                    "ซ้อมให้ครบ 4 ฟอร์มใน 24 ชั่วโมงก่อน" if not h.rehearsed() else
+                    "ซ้อมให้ครบ 4 ฟอร์มก่อน" if not h.rehearsed() else
                     "เปิดตัวรับ ส่ง TEST แล้วกดตรวจผลที่แท็บ TradingView" if not verified else
                     "รับ TEST แล้ว • พร้อมตรวจเดโมก่อนส่ง")
             self.demo_hint.configure(text=hint)
         else:
             self.demo_hint.configure(text="")
         checks = {r.title: r.level == PASS for r in self.results}
-        previous = not checks and h.recent("system")
+        receipt = windows_receipt(self.state, h)
+        previous = not checks and "system" in h.times
         when = " • ตรวจล่าสุด " + stamp(h.times["system"]) if previous else ""
         labels = (
             ("ตรวจโปรแกรมและเวลาเครื่อง" + when, previous or checks.get("โปรแกรม") and checks.get("เวลาเครื่อง")),
             ("เข้าสู่ระบบ MT5 และเชื่อมเดโม", s.rows.get("บัญชีที่ตั้งไว้", (0,))[0] == 1),
             ("ตรวจบัญชี Hedging และราคา GOLD" + when, previous or checks.get("MT5") and checks.get("ราคา GOLD")),
-            (f"ซ้อมกรอกฟอร์ม  {sum(h.recent(k) for k in FORMS)}/4  ภายใน 24 ชม.", h.rehearsed()),
+            ("บัญชีจริงไม่ต้องซ้อม" if s.terminal.real else f"ซ้อมกรอกฟอร์ม  {sum(k in h.times for k in FORMS)}/4",
+             s.terminal.real or h.rehearsed()),
             ("บันทึกโทเคน ngrok", (self.state.parent / "ngrok-token.dpapi").is_file()),
-            ("ตรวจ TEST จาก TradingView" + (" • ล่าสุด " + stamp(h.times["test"]) if "test" in h.times else ""), verified),
-            ("ทดสอบเปิดและปิด BUY 0.01" + (" • ข้ามแล้ว" if "skip" in h.times else ""), h.recent("demo")),
+            ("ตรวจ TEST จาก TradingView" + (" • เคยผ่าน " + stamp(receipt) if receipt else ""),
+             verified if s.health == "record-only" else bool(receipt)),
+            ("ทดสอบเปิดและปิด BUY 0.01" + (" • ข้ามแล้ว" if "skip" in h.times else ""), "demo" in h.times),
         )
         for index, ((label, ok), b) in enumerate(zip(labels, self.steps), 1):
             b.configure(text=f"{index}    {label}    •    " + (PASS if ok else "ข้าม" if index == 7 and "skip" in h.times else WAIT),
@@ -220,8 +228,11 @@ class SetupGuide:
         self.submit("forms", rehearse, forms, self.emit)
 
     def verified(self):
+        proof = test_proof(self.state, self.history.identity)
+        if not proof or proof.identity != self.p.probe_scope or not proof.save(("test",)):
+            return False
         self.p.verified_id = self.p.test_id
-        self.history.save(("test",))
+        return True
 
     def demo(self):
         p = self.p
@@ -357,7 +368,7 @@ class SetupGuide:
                 "ตรวจ Trade และ History ว่าไม่มีไม้ทดสอบค้าง จากนั้นกดตกลงเพื่อปิดตัวรับและกลับหน้าหลัก",
                 default="cancel", parent=p.window):
             return
-        if skip and not self.history.recent("demo"):
+        if skip and "demo" not in self.history.times:
             self.history.save(("skip",))
         self.finishing = True
         if p.parent.s.health == "record-only":

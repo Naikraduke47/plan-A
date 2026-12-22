@@ -129,7 +129,24 @@ class SetupTests(unittest.TestCase):
             latest.return_value = ("today","tv-test-999-123")
             self.assertIn("ยังไม่พบ",self.task("test"))
             latest.return_value = ("today","tv-test-999")
-            self.assertIn("รับ TEST",self.task("test"))
+            self.assertNotIn("รับ TEST รอบนี้แล้ว",self.task("test"))
+            self.s.terminal.identity = "a"*64
+            for name in ("webhook-url.txt", "route.key"):
+                (self.root/name).write_text("original")
+            proof = setup.test_proof(self.root, self.s.terminal.identity)
+            with patch.object(setup,"check_tunnel",return_value="ready"):
+                check = lambda: setup.task("test","tv-test-999",None,expected=proof.identity)
+                self.assertIn("รับ TEST รอบนี้แล้ว",check())
+                from guided_setup import SetupGuide
+                from setup_history import Progress, windows_receipt
+                history = Progress(self.root, self.s.terminal.identity)
+                guide = Obj(state=self.root, history=history, p=Obj(probe_scope=proof.identity, test_id="tv-test-999"))
+                self.assertTrue(SetupGuide.verified(guide))
+                self.assertTrue(windows_receipt(self.root, history))
+                (self.root/"route.key").write_text("changed")
+                self.assertNotIn("รับ TEST รอบนี้แล้ว",check())
+                self.assertFalse(SetupGuide.verified(guide))
+                self.assertFalse(windows_receipt(self.root, history))
 
     def test_management_opt_in_not_inherited(self):
         with patch("panel_state.subprocess.run",return_value=Obj(returncode=0)) as run:
@@ -151,18 +168,65 @@ class GuidedTests(unittest.TestCase):
         self.emit = Mock()
         self.stream = self.enterContext(patch.object(svc, "stream"))
 
-    def test_history_is_account_scoped_and_rehearsals_expire(self):
+    def test_history_is_account_scoped_and_rehearsals_persist(self):
         h = self.svc.Progress(self.root, self.id)
         self.assertTrue(h.save((*self.svc.FORMS, "system", "test", "secret")))
         self.assertTrue(self.svc.Progress(self.root, self.id).rehearsed())
         self.assertFalse(self.svc.Progress(self.root, "b"*64).rehearsed())
         self.assertNotIn("secret", h.path.read_text())
         with patch.object(self.svc.time, "time", return_value=h.times["BUY"]+86401):
-            self.assertFalse(h.rehearsed())
+            self.assertTrue(h.rehearsed())
         h.save(clear=("SELL",))
         self.assertFalse(self.svc.Progress(self.root, self.id).rehearsed())
         h.path.write_text("[]")
         self.assertFalse(self.svc.Progress(self.root, self.id).rehearsed())
+
+    def test_legacy_windows_history_is_bound_to_account_and_unchanged_files(self):
+        import os
+        from setup_history import Progress, windows_receipt
+        key = "k"*43
+        for name, value in (("webhook-url.txt","https://test.invalid/tv/"+key), ("route.key",key)):
+            path = self.root/name
+            path.write_text(value)
+            os.utime(path, (1000000000,1000000000))
+        old = self.root.parent/"setup-history"/"2.0.3"
+        old.mkdir(parents=True)
+        (old/(self.id+".json")).write_text('{"test":1000000001}')
+        h = Progress(self.root,self.id)
+        self.assertEqual(windows_receipt(self.root,h), 1000000001)
+        self.assertFalse(windows_receipt(self.root,Progress(self.root,"c"*64)))
+        (self.root/"route.key").write_text("new")
+        self.assertFalse(windows_receipt(self.root,h))
+
+    def test_windows_start_checks_live_state_and_preserves_old_results(self):
+        from setup_history import test_proof
+        self.s.details, self.s.session, self.s.stop_token = {}, "session", "original"
+        for name in ("webhook-url.txt", "route.key"):
+            (self.root/name).write_text("original")
+        self.svc.Progress(self.root, self.id).save(self.svc.FORMS)
+        test_proof(self.root, self.id).save(("test",))
+        def check():
+            return self.svc.windows_prestart(self.root, self.s)
+        with patch.object(self.svc, "packages_ok", return_value=True), \
+                patch.object(self.svc, "clock_status", return_value=(1,"ok")) as clock, \
+                patch.object(self.svc, "terminal_checks", return_value=(True,False,False)) as read:
+            self.assertFalse(check())
+            read.assert_called_once()
+            read.return_value = False, False, False
+            self.assertIn("GOLD",check())
+            read.return_value = True, False, False
+            clock.return_value = (2,"bad")
+            self.assertIn("เวลา",check())
+            clock.return_value = (1,"ok")
+            interrupted = Obj(**vars(self.s))
+            interrupted.stop_token = "user stopped"
+            with patch.object(self.svc,"inspect_state",side_effect=[self.s, interrupted]):
+                self.assertIn("เปลี่ยน",check())
+            self.s.details["management_review"] = True
+            self.assertIn("เปลี่ยน",check())
+            self.s.details.clear()
+            (self.root/"route.key").write_text("new")
+            self.assertIn("TEST",check())
 
     def test_diagnostics_without_terminal_does_not_connect_and_report_has_no_secrets(self):
         s = self.s

@@ -84,11 +84,11 @@ class PanelTest(unittest.TestCase):
         self.assertFalse(p.demo_start.isEnabled())
         self.assertNotEqual(p.wizard.numbers[5].text(),"✓")
 
-    def test_first_start_cannot_bypass_system_forms_or_test(self):
+    def test_first_start_requires_forms_and_test(self):
         p = self.p
         p.state.update(configured=True)
         for fresh,count,tested,real,action in [
-                ([],4,True,False,"ตรวจระบบ"), (["system"],3,True,False,"ไปซ้อม"),
+                (["system"],3,True,False,"ไปซ้อม"),
                 (["system"],4,False,False,"ไปที่ TradingView"), (["system"],0,False,True,"ไปที่ TradingView")]:
             p.state.update(progress=dict(fresh=fresh,count=count,tested=tested), real=real)
             p.render()
@@ -106,6 +106,26 @@ class PanelTest(unittest.TestCase):
         p.render()
         self.assertFalse(p.record.isEnabled())
         self.assertFalse(p.start.isEnabled())
+
+    def test_daily_start_without_recent_diagnostics_or_new_probe(self):
+        p = self.p
+        p.state.update(configured=True, progress=dict(fresh=[], forms=["BUY","SELL","BUY STOP","SELL STOP"], count=4, tested=True, tested_at=10))
+        p.render()
+        self.assertTrue(p.start.isEnabled())
+        self.assertFalse(p.demo_start.isEnabled())
+        self.assertTrue(p.wizard.rows[3].isHidden())
+        p.wizard.more.click()
+        self.assertFalse(p.wizard.rows[3].isHidden())
+        self.assertIn("✓", p.forms[0].text())
+        with patch("panel.packages_ok", return_value=False), patch("panel.tunnel.launch") as launch:
+            p.start.click()
+            launch.assert_not_called()
+        with patch("panel.tunnel.launch"), patch("panel.subprocess.Popen"), patch("panel.question") as ask:
+            p.start.click()
+            ask.assert_not_called()
+            p.send.assert_called_once_with("receive")
+            self.assertEqual(p.intent, "key")
+            self.assertFalse(p.test_id)
 
     def test_open_and_refresh_only_request_status(self):
         self.p.render()

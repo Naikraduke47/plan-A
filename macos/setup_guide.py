@@ -20,20 +20,23 @@ def stamp(t):
     return time.strftime("%d/%m %H:%M", time.localtime(t)) if t else "รอ"
 
 
-def native_checks():
+def packages_ok():
     try:
-        packages = all(metadata.version(name) == version for name,version in
-                       (line.split("==") for line in (ROOT/"macos/requirements.txt").read_text().splitlines()
-                        if "==" in line))
+        lines = (ROOT / "macos/requirements.txt").read_text().splitlines()
+        pins = [line.split("==") for line in lines if line and not line.startswith("#")]
+        return bool(pins) and all(metadata.version(name) == version for name, version in pins)
     except Exception:
-        packages = False
+        return False
+
+
+def native_checks():
     try:
         token = bool(tunnel.Keyring().get_password(tunnel.SERVICE, tunnel.ACCOUNT)
                      or os.environ.get("NGROK_AUTHTOKEN")
                      or (Path.home()/"Library/Application Support/ngrok/ngrok.yml").is_file())
     except Exception:
         token = False
-    return dict(mac=packages, version=updates.VERSION, token=token, ngrok=os.access(ENV/"ngrok",os.X_OK))
+    return dict(mac=packages_ok(), version=updates.VERSION, token=token, ngrok=os.access(ENV/"ngrok",os.X_OK))
 
 
 class Guide(QWidget):
@@ -55,6 +58,15 @@ class Guide(QWidget):
         self.summary.setWordWrap(True)
         self.summary.setStyleSheet("color:#52707a; font-size:13px; padding-bottom:5px;")
         layout.addWidget(self.summary)
+        self.saved = QLabel()
+        self.saved.setWordWrap(True)
+        self.saved.setStyleSheet("color:#087968; background:#eff6f6; padding:14px; border-radius:9px;")
+        layout.addWidget(self.saved)
+        self.more = QPushButton("ตั้งค่าและทดสอบเพิ่มเติม")
+        self.more.setCheckable(True)
+        self.more.setObjectName("link")
+        self.more.toggled.connect(self.render)
+        layout.addWidget(self.more)
         self.steps = [
             ("ตรวจระบบและเวลา", "system", self.inspect),
             ("เลือกบัญชีทดลองใน MT5", "bound", self.account),
@@ -90,7 +102,7 @@ class Guide(QWidget):
         self.skip.setObjectName("link")
         self.skip.clicked.connect(self.skip_demo)
         layout.addWidget(self.skip, 0, Qt.AlignLeft)
-        self.caption = QLabel("เวลาที่แสดงเป็นประวัติของบัญชีนี้ ต้องส่งข้อความทดสอบใหม่ทุกครั้ง")
+        self.caption = QLabel()
         self.caption.setWordWrap(True)
         self.caption.setStyleSheet("color:#607987; font-size:12px;")
         layout.addWidget(self.caption)
@@ -238,17 +250,32 @@ class Guide(QWidget):
         self.summary.setText("การเริ่มบอทอาจส่งคำสั่งด้วยเงินจริง ต้องยืนยันด้วยตัวเองทุกครั้ง" if real else
                              "น้องซุสรับสัญญาณจาก TradingView แล้วส่งคำสั่งผ่าน MT5 เมื่อคุณเริ่มบอท")
         self.caption.setVisible(True)
-        self.caption.setText("ผล TEST ครั้งก่อนเป็นประวัติเท่านั้น • ทดสอบเดโมแต่ละรอบต้องรับ TEST ใหม่" if not real
+        self.caption.setText("ทดสอบเดโมหนึ่งไม้ได้ตามต้องการ • ต้องใช้ TEST ใหม่เฉพาะรอบทดสอบเดโม" if not real
                              else "ตรวจระบบและ TEST สำหรับบัญชีนี้ • ซ้อมคำสั่งได้เฉพาะบัญชีทดลอง")
         clock_ok = bool(s.get("clock") and s["clock"][0] == 1)
         verified = bool(s.get("identity") and not s.get("issue") and not p.check_required)
         current_test = bool(verified and p.phase == "record" and p.test_id and p.test_id == s.get("test_id")
                             and s.get("test") and s.get("connected"))
+        saved = bool(verified and s.get("configured") and h.get("tested") and (real or h.get("count") == 4))
+        daily = saved and p.phase == "idle" and s.get("mode") == "stopped"
+        self.more.setVisible(daily)
+        self.saved.setVisible(daily)
+        compact = daily and not self.more.isChecked()
+        self.more.setText("ตั้งค่าและทดสอบเพิ่มเติม" if compact else "ซ่อนขั้นตอนตั้งค่า")
+        if daily:
+            self.intro.setText("บัญชีเงินจริง" if real else "บัญชีทดลอง")
+            self.saved.setText(("บัญชีจริงต้องยืนยันทุกครั้ง" if real else "✓  ซ้อมคำสั่งผ่านครบ 4 แบบ") +
+                               "\n✓  เคยรับ TEST จาก TradingView ผ่าน Webhook นี้แล้ว")
+            self.summary.setText("กดเริ่มทำงานเพื่อตรวจบัญชี เวลา ราคา GOLD และการเชื่อมต่ออัตโนมัติ" +
+                                 (" • บัญชีนี้ใช้เงินจริง" if real else ""))
+        if compact:
+            self.skip.hide()
+            self.caption.hide()
         fresh = h.get("fresh", ())
         self.skip.setVisible(bool(not real and s.get("identity") and (p.phase == "record" or not times.get("demo") and not times.get("skip"))))
         self.history[1][0].setText("เลือกบัญชีทดลองใน MT5" if not real and s.get("identity") else "เลือกบัญชีใน MT5")
         for i, ((button, status), (_, key, _)) in enumerate(zip(self.history,self.steps)):
-            self.rows[i].setVisible(not real or key not in ("forms","demo"))
+            self.rows[i].setVisible(not compact and (not real or key not in ("forms","demo")))
             button.setEnabled(available)
             skipped = key == "demo" and times.get("skip",0) > times.get("demo",0)
             done = False
@@ -257,24 +284,28 @@ class Guide(QWidget):
                 done = verified and clock_ok and "system" in fresh
                 if s.get("clock") and s["clock"][0] != 1:
                     text = "ตรวจเวลา"
-                elif times.get("checked") and not done:
-                    text = "ตรวจอีกครั้ง"
+                elif not done:
+                    text = "ตรวจเมื่อกดเริ่ม"
             elif key == "bound":
                 done = verified and s.get("bound")
             elif key == "price":
                 done = verified and clock_ok and "price" in fresh
+                if not done:
+                    text = "ตรวจเมื่อกดเริ่ม"
             elif key == "forms":
                 done = verified and h.get("count") == 4
-                text = f"{h.get('count',0)}/4 ใน 24 ชม."
+                text = f"{h.get('count',0)}/4"
             elif key == "connected":
                 done = bool(s.get("connected") and s.get("configured"))
-                text = "กำลังตรวจซ้ำ" if s.get("retrying") else "เชื่อมแล้ว" if done else "ปิดอยู่" if s.get("configured") else "รอตั้งค่า"
+                text = "กำลังตรวจซ้ำ" if s.get("retrying") else "เชื่อมแล้ว" if done else "ตั้งค่าแล้ว • ปิดอยู่" if s.get("configured") else "รอตั้งค่า"
             elif key == "test":
                 done = current_test
                 if current_test:
                     text = "รับรอบนี้แล้ว"
                 elif p.phase == "record":
                     text = "รอ TEST รอบนี้"
+                elif saved:
+                    text = "ผ่านเมื่อ " + stamp(h.get("tested_at") or times.get("test"))
                 elif h.get("cli"):
                     text = "ผ่าน CLI • " + stamp(h["cli"])
                 elif not h.get("tested") and h.get("previous"):
@@ -295,12 +326,12 @@ class Guide(QWidget):
         p.inspect_button.setEnabled(available)
         for button, form in zip(p.forms, FORMS):
             thai = {"BUY":"ซื้อ", "SELL":"ขาย", "BUY STOP":"รอซื้อ", "SELL STOP":"รอขาย"}
-            button.setText(thai[form] + (" ✓" if form in h.get("fresh",[]) else ""))
+            button.setText(thai[form] + (" ✓" if form in h.get("forms", fresh) else ""))
             button.setToolTip(stamp(times.get(form)))
             button.setEnabled(p.preview.isEnabled())
         p.preview.setText(f"ซ้อม 4 ฟอร์ม ({h.get('count',0)}/4)")
         p.demo_start.setEnabled(bool(p.phase=="record" and s.get("test") and p.test_id
-                                     and current_test and clock_ok and "system" in fresh and h.get("tested") and not s.get("real")
+                                     and current_test and clock_ok and h.get("tested") and not s.get("real")
                                      and not s.get("issue") and h.get("count")==4))
         d = s.get("demo") or {}
         phase = d.get("phase") if p.phase=="demo" and self.key and d.get("key")==self.key else None

@@ -95,7 +95,7 @@ class LocalIngress(unittest.TestCase):
             with patch.object(receiver, "receiver_public_url", return_value="https://test.invalid"):
                 self.assertTrue(service.status()["progress"]["tested"])
                 other = service.handle(dict(action="link",public="https://test.invalid",save=True,identity=identity))
-                self.assertFalse(service.status()["progress"]["tested"])
+                self.assertTrue(service.status()["progress"]["tested"])
             self.assertNotEqual(other, test_id)
             self.assertFalse(service.status()["test"])
             self.assertTrue(bridge.STOP.is_file())

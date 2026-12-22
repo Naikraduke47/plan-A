@@ -17,11 +17,20 @@ from bot_status import Snapshot, TerminalStatus, clock_status, inspect_state, su
 from panel_state import VERSION, check_version, connection, control, counts, help_text, last_order, latest_signal, run_control
 from panel_state import MARKET_RULE, entry_result, latest_entry, system_issue
 from receiver import STATE, check_tunnel
+from self_service import setup_issue, windows_prestart
 
 BRAND = "NONG ZUUS."
 ICON = STATE.parent / "NongZuus.ico"
 NAVY, MUTED, GREEN, RED = "#10384b", "#475e70", "#00674f", "#a4242f"
 PALE, BLUE, AMBER = "#eff5f8", "#145885", "#934000"
+
+
+def checked_control(action, snapshot, *, manage=False):
+    if action == "Start":
+        issue = windows_prestart(STATE, snapshot)
+        if issue:
+            return issue
+    return run_control(action, snapshot, manage=manage)
 
 
 class Tray:
@@ -108,8 +117,7 @@ class Panel:
         self.setup_window = None
         tools = tk.Frame(root, bg="white", padx=pad, pady=4)
         tools.pack(fill="x")
-        for text, tab in (("ตรวจระบบ", "check"), ("ซ้อมกรอกฟอร์ม", "forms"),
-                          ("คู่มือตั้งค่า", "guide"), ("อัปเดต", "update")):
+        for text, tab in (("ตรวจระบบ", "check"), ("ตั้งค่าและทดสอบเพิ่มเติม", "guide"), ("อัปเดต", "update")):
             tk.Button(tools, text=text, command=lambda page=tab: self.setup(page), relief="flat",
                       font=(font, 11, "bold"), bg=PALE, fg=BLUE, cursor="hand2").pack(
                 side="left", padx=2, fill="x", expand=True)
@@ -216,6 +224,13 @@ class Panel:
         problem = system_issue(s, self.clock, self.tunnel)
         if problem and not (starting or stopping or self.notice or s.details.get("management_review")):
             hint, level = problem, 2
+        if action == "Start":
+            issue = setup_issue(STATE, terminal)
+            if issue or not s.stop_set:
+                action, caption = "", "ยังไม่พร้อมเริ่ม"
+                hint, level = issue or "ตรวจสถานะหยุดของบอท", 2
+            elif not problem and not self.notice:
+                hint = ("บัญชีจริง • ต้องยืนยันทุกครั้ง" if terminal.real else "ซ้อมเดโม 4/4") + " • ผ่าน TEST แล้ว\nตรวจระบบอัตโนมัติเมื่อกดเริ่ม"
         self.show_rows(data)
         self.title.configure(text="●  " + title, fg=(MUTED, GREEN, RED)[level])
         self.account.configure(text=terminal.account, fg=AMBER if terminal.real else BLUE,
@@ -268,26 +283,6 @@ class Panel:
                 self.render()
                 return
             action = "Start"
-        if action == "Start":
-            from self_service import Progress
-            snapshot = self.s
-            progress = Progress(STATE, snapshot.terminal.identity)
-            warnings = []
-            if not progress.recent("system"):
-                warnings.append("ยังไม่มีผลตรวจระบบล่าสุดของบัญชีนี้ใน 24 ชม.")
-            if not snapshot.terminal.real and not progress.rehearsed():
-                warnings.append("ยังซ้อมเดโมไม่ครบ 4 ฟอร์มใน 24 ชม.")
-            if warnings:
-                if not messagebox.askokcancel("ตรวจความพร้อมก่อนเริ่ม",
-                        snapshot.terminal.account + "\n" + "\n".join(warnings) +
-                        "\nกดยกเลิกเพื่อตรวจระบบ หรือกดตกลงเพื่อเริ่มตามบัญชีที่แสดง",
-                        default="cancel", parent=self.root):
-                    return
-                if (self.action not in ("Start", "Review") or self.s.terminal != snapshot.terminal
-                        or (self.s.mode, self.s.session, self.s.stop_token, self.s.health) !=
-                        (snapshot.mode, snapshot.session, snapshot.stop_token, snapshot.health)):
-                    self.next_state = 0
-                    return
         if action == "Start" and time.monotonic() - self.last_read > 5:
             self.next_state = 0
             self.notice = "กรุณารอตรวจบัญชี แล้วกดเริ่มอีกครั้ง"
@@ -299,7 +294,7 @@ class Panel:
         self.block_until = time.monotonic() + 0.75
         manage = self.management.get() and action == "Start"
         self.management.set(False)
-        self.tasks[action] = (self.generation, self.pool.submit(run_control, action, self.s, manage=manage))
+        self.tasks[action] = (self.generation, self.pool.submit(checked_control, action, self.s, manage=manage))
         self.next_state = 0
         self.render()
 
@@ -335,7 +330,9 @@ class Panel:
                 self.last_read = now
                 if self.show_setup:
                     self.show_setup = False
-                    self.root.after_idle(self.setup, "guide")
+                    if (not self.s.configured or not self.s.terminal.identity or self.s.terminal.issue
+                            or setup_issue(STATE, self.s.terminal)):
+                        self.root.after_idle(self.setup, "guide")
                 if not old or (old.session, old.mode, old.health) != (self.s.session, self.s.mode, self.s.health):
                     self.tunnel = None
                     self.next_tunnel = 0

@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (QDialog, QPlainTextEdit, QTabBar, QApplication, Q
 from runtime import ENV, ROOT, command, wine_env
 import tunnel
 from account_table import AccountTable
-from setup_guide import Guide, FORMS
+from setup_guide import Guide, FORMS, packages_ok
 from readiness import next_step
 
 LABELS = {"stopped": "หยุดอยู่", "starting": "กำลังเริ่ม", "running": "กำลังทำงาน",
@@ -750,9 +750,10 @@ class Panel(QWidget):
                                 else "รอข้อความทดสอบ • ตรวจ URL และข้อความใน TradingView") + "\n" + self.test_id)
         else:
             tested = s.get("progress", {}).get("tested") and s.get("configured")
+            self.record.setText("ทดสอบอีกครั้ง • รับเพื่อบันทึก" if tested else "รับเพื่อบันทึก")
             self.proof.setText("รับ TEST ผ่าน CLI ตรงกับบัญชีและ Webhook นี้แล้ว • การซ้อมเดโมต้องรับ TEST ใหม่"
                                if tested and s["progress"].get("cli") else
-                               "เคยรับ TEST ตรงกับบัญชีและ Webhook นี้แล้ว • ทดสอบใหม่ได้โดยไม่ส่งออเดอร์" if tested
+                               "ผ่าน TEST แล้ว • กดเริ่มทำงานได้โดยไม่ต้องทดสอบซ้ำ" if tested
                                else "กดรับเพื่อบันทึก แล้วคัดลอก URL และข้อความแยกกัน • ไม่ส่งออเดอร์")
         self.preview.setEnabled(bool(idle and not s["issue"] and not s["real"] and
                                      not s.get("management_review") and s.get("mode") == "stopped"))
@@ -964,6 +965,10 @@ class Panel(QWidget):
         self.manage.setChecked(False)
         if trade and self.state["mode"] == "review" and not question(
                 self, "ตรวจ MT5", "ตรวจประวัติและรายการที่ยังไม่ทราบผลใน MT5 แล้ว ต้องการเริ่มรอบใหม่หรือไม่?"):
+            return
+        if trade and not packages_ok():
+            self.note.setText("ตรวจส่วนประกอบ Mac ไม่ผ่าน • กดตรวจระบบเพื่อดูรายละเอียด")
+            self.render()
             return
         try:
             self.agent = tunnel.launch()

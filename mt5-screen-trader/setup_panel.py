@@ -13,6 +13,7 @@ from tkinter import messagebox, ttk
 from bot_status import inspect_state, latest_test
 from first_run import needs_setup
 from guided_setup import SetupGuide
+from setup_history import test_proof
 from demo_target import SERVER
 from mt5_accounts import AccountError, can_switch, check_management, configured_target, discover, switch_account
 from panel_state import run_control
@@ -63,7 +64,7 @@ def account_controls(snapshot):
             "ตรวจสอบบัญชี MT5", "account", "เปิด MT5", "open_mt5")
 
 
-def task(action, test_id, release, since=0):
+def task(action, test_id, release, since=0, *, expected=None):
     s = inspect_state(STATE)
     if s.mode != "stopped" or not s.stop_set or s.health not in ("offline","record-only"):
         return "ตรวจสถานะไม่ได้ กรุณาหยุดบอทก่อน"
@@ -72,6 +73,14 @@ def task(action, test_id, release, since=0):
     if action == "test" and s.health == "record-only":
         row = latest_test(STATE / "alerts.sqlite3", test_id, since)
         if row and row[1] == test_id:
+            proof = test_proof(STATE, s.terminal.identity)
+            if not proof or proof.identity != expected or s.terminal.issue or check_tunnel(STATE) != "ready":
+                return "ตรวจบัญชีและ Webhook ก่อนยืนยัน TEST"
+            current = inspect_state(STATE)
+            after = test_proof(STATE, current.terminal.identity)
+            if (not after or after.identity != expected or current.terminal.issue or not current.stop_set
+                    or current.mode != "stopped" or current.health != "record-only"):
+                return "บัญชีหรือ Webhook เปลี่ยน กรุณาตรวจอีกครั้ง"
             return "รับ TEST รอบนี้แล้ว " + row[0] + " • ตรวจ Alert Log ก่อนทำต่อ"
         return "ยังไม่พบ TEST รอบนี้ ตรวจ Alert Log, URL และข้อความ"
     copy_url = action in ("url", "url_v2", "url_v3")
@@ -364,7 +373,7 @@ class SetupPanel:
             self.guide.check()
 
     def new_test(self):
-        self.verified_id = None
+        self.verified_id = self.probe_scope = None
         self.test_id = f"tv-test-{secrets.randbelow(10**18):018d}"
         self.test_since = time.time()
 
@@ -407,9 +416,19 @@ class SetupPanel:
         if key == "update":
             self.parent.check_update()
             return
-        if key == "copy":
-            return self.copy(probe_text(self.test_id))
-        if key == "test":
+        if key in ("copy", "test"):
+            proof = test_proof(STATE, self.parent.s.terminal.identity)
+            if not proof or self.parent.s.terminal.issue:
+                self.status.set("ตรวจบัญชีและ Webhook ก่อนทดสอบ")
+                return
+            if key == "copy":
+                if self.probe_scope and self.probe_scope != proof.identity:
+                    self.new_test()
+                self.probe_scope = proof.identity
+                return self.copy(probe_text(self.test_id))
+            if proof.identity != self.probe_scope:
+                self.status.set("คัดลอกข้อความ TEST สำหรับบัญชีและ Webhook นี้ก่อน")
+                return
             self.checking_id = self.test_id
         self.status.set("กำลังซ่อมและทดสอบ อาจใช้เวลาหลายนาที…" if key == "repair" else "กำลังตรวจสอบ…")
         if key in ("tv","mt5"):
@@ -417,7 +436,8 @@ class SetupPanel:
                    else "https://www.metatrader5.com/en/download")
             self.pending = self.parent.pool.submit(chrome,url)
         else:
-            self.pending = self.parent.pool.submit(task,key,self.test_id,self.parent.release,self.test_since)
+            self.pending = self.parent.pool.submit(task,key,self.test_id,self.parent.release,self.test_since,
+                                                   expected=self.probe_scope if key == "test" else None)
         self.key = key
         if key == "download":
             self.status.set("กำลังตรวจลายเซ็นและเตรียมรุ่นใหม่ กรุณารอสักครู่…")
@@ -498,7 +518,8 @@ class SetupPanel:
                 if self.key == "test" and self.checking_id != self.test_id:
                     result = "บัญชีหรือรหัสเปลี่ยน • ส่ง TEST ใหม่ในบัญชีที่ต้องการ"
                 elif self.key == "test" and result.startswith("รับ TEST รอบนี้แล้ว"):
-                    self.guide.verified()
+                    if not self.guide.verified():
+                        result = "บันทึกผล TEST ไม่ได้ ตรวจบัญชีและ Webhook"
                 elif self.key == "stop":
                     self.new_test()
                 if isinstance(result,tuple):

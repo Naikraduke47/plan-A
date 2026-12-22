@@ -284,16 +284,33 @@ class PanelTest(TestCase):
         p.pool.submit.assert_not_called()
         self.assertIn("เปลี่ยน", p.notice)
 
+    def test_one_click_checks_before_start_and_never_blocks_stop(self):
+        import desktop_panel as ui
+        with patch.object(ui, "windows_prestart", return_value="รอราคา GOLD") as preflight, \
+                patch.object(ui, "run_control", return_value="") as run:
+            self.assertIn("GOLD",ui.checked_control("Start",self.s))
+            run.assert_not_called()
+            preflight.return_value = ""
+            self.assertEqual(ui.checked_control("Start",self.s,manage=True),"")
+            run.assert_called_once_with("Start",self.s,manage=True)
+            ui.checked_control("Stop",self.s)
+            run.assert_called_with("Stop",self.s,manage=False)
+            self.assertEqual(preflight.call_count,2)
+
     def test_no_order_on_shortcut_launch_or_refresh(self):
         with patch("desktop_panel.run_control") as run, patch("desktop_panel.time.monotonic", return_value=1):
             from desktop_panel import Panel
             panel = object.__new__(Panel)
-            panel.s, panel.clock, panel.tasks, panel.tunnel = self.s, self.clock, {}, None
+            panel.s, panel.clock, panel.tasks, panel.tunnel = replace(self.s, stop_set=True), self.clock, {}, None
             panel.stopping = panel.awaiting = False
             panel.block_until, panel.notice = 0, ""
             panel.title = panel.account = panel.hint = panel.sync = panel.button = Mock()
             panel.show_rows = Mock()
-            panel.render()
+            with patch("desktop_panel.setup_issue",return_value="ยังขาด TEST"):
+                panel.render()
+                self.assertFalse(panel.action)
+            with patch("desktop_panel.setup_issue",return_value=""):
+                panel.render()
             self.assertEqual(panel.action, "Start")
             panel.pressed = ("Stop", self.account)
             panel.click()

@@ -153,7 +153,7 @@ class Guided(unittest.TestCase):
             demo.return_value.thread.start.assert_called_once()
             self.assertFalse(b.test_id)
 
-    def test_per_form_only_verified_and_same_identity_24h(self):
+    def test_per_form_only_verified_and_same_identity_after_24h(self):
         def simulate(kind,expected_identity,on_pass,before_form):
             self.assertEqual(expected_identity,ID)
             for name in service.FORMS:
@@ -167,7 +167,7 @@ class Guided(unittest.TestCase):
         self.assertEqual(service.progress(self.state,ID)["count"],3)
         self.assertEqual(service.progress(self.state,"c"*64)["count"],0)
         with patch("time.time",return_value=td.time.time()+86401):
-            self.assertEqual(service.progress(self.state,ID)["count"],0)
+            self.assertEqual(service.progress(self.state,ID)["count"],3)
 
     def test_chart_pinned_before_demo(self):
         with patch("mac_service.configured_target",return_value=Obj(identity=ID,terminal="a",account_type="demo")), \
@@ -462,6 +462,33 @@ class Guided(unittest.TestCase):
         route.write_text("route-2")
         self.assertFalse(service.progress(self.state,ID)["tested"])
 
+    def test_upgrade_keeps_same_route_after_abandoned_retest(self):
+        import json
+        self.state.mkdir()
+        (self.state/"route.key").write_text("example")
+        (self.state/"webhook-url.txt").write_text("https://example.invalid")
+        proof = service.test_proof(self.state, ID)
+        def legacy(version, name, data):
+            directory = self.state.parent/"setup-history"/version
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory/name).write_text(json.dumps(data))
+        legacy("2.0.3", proof.path.name, {"test":100, "secret":2})
+        legacy("2.0.6", proof.path.name, {})
+        legacy("2.0.3", ID+".json", {"demo":105})
+        legacy("2.0.6", ID+".json", dict.fromkeys(service.FORMS, 110))
+        p = service.progress(self.state, ID)
+        self.assertEqual((p["tested_at"],p["count"],p["times"]["demo"]), (100,4,105))
+        self.assertFalse(p["fresh"])
+        self.assertFalse(proof.path.exists())
+        self.assertFalse(service.progress(self.state, "c"*64)["tested"])
+        h = service.History(self.state, ID)
+        self.assertTrue(h.save(clear=("SELL",)))
+        self.assertEqual(service.progress(self.state, ID)["count"], 3)
+        legacy("2.0.9", ID+".json", dict.fromkeys(service.FORMS, 120))
+        self.assertEqual(service.progress(self.state, ID)["count"], 3)
+        (self.state/"webhook-url.txt").write_text("https://changed.invalid")
+        self.assertFalse(service.progress(self.state, ID)["tested"])
+
     def test_daily_prestart_requires_proof_and_does_not_demand_real_rehearsal(self):
         state = Obj(terminal=Obj(real=True), configured=True)
         with patch.object(service,"guard",return_value=state), \
@@ -477,9 +504,11 @@ class Guided(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"4"):
                 service.prestart(self.state,ID,"record-only")
             progress.return_value.update(fresh=[], count=4)
-            with self.assertRaisesRegex(ValueError,"ตรวจระบบ"):
+            service.prestart(self.state,ID,"record-only")
+            self.assertEqual(checks.call_count, 2)
+            checks.return_value = (False, True, False)
+            with self.assertRaisesRegex(ValueError, "GOLD"):
                 service.prestart(self.state,ID,"record-only")
-            checks.assert_called_once()
 
     def test_diagnostics_split_api_flat_and_price_without_secrets(self):
         terminal=Obj(real=False,issue="",identity=ID,account="secret")

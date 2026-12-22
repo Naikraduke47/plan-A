@@ -1,7 +1,6 @@
 """Windows setup checks, local milestones and verified helper output. No Tk calls."""
 from dataclasses import dataclass
 from importlib import metadata
-import json
 import os
 from pathlib import Path
 import re
@@ -9,7 +8,6 @@ import secrets
 import shutil
 import subprocess
 import sys
-from tempfile import NamedTemporaryFile
 import time
 
 from bot_status import clock_status, inspect_state, latest_test
@@ -18,55 +16,14 @@ from mt5_accounts import configured_target, terminal_windows
 from mt5_worker import worker_lock
 from receiver import check_tunnel
 from releases import VERSION
+from setup_history import FORMS, Progress, windows_receipt
 
 HERE = Path(__file__).resolve().parent
-FORMS = ("BUY", "SELL", "BUY STOP", "SELL STOP")
-STEPS = (*FORMS, "system", "test", "demo", "skip")
 PASS, WAIT, FIX = "ผ่าน", "รอ", "ต้องแก้"
 
 
 def stamp(t):
     return time.strftime("%d/%m %H:%M:%S", time.localtime(t)) if t else "ยังไม่ได้ตรวจ"
-
-
-class Progress:
-    """Display history only. Never restore a TEST ID, consent or trading session."""
-    keys = STEPS
-    version = VERSION
-
-    def __init__(self, state, identity):
-        self.identity = identity
-        self.path = state.parent / "setup-history" / self.version / (identity + ".json")
-        self.times = {}
-        if re.fullmatch("[0-9a-f]{64}", identity):
-            try:
-                data = json.loads(self.path.read_text(encoding="ascii"))
-                if isinstance(data, dict):
-                    self.times = {k: v for k, v in data.items() if k in self.keys and
-                                  type(v) is int and 0 < v <= time.time()}
-            except (ValueError, OSError):
-                pass
-
-    def recent(self, key, seconds=86400):
-        return key in self.times and 0 <= time.time() - self.times[key] <= seconds
-
-    def rehearsed(self):
-        return all(self.recent(form) for form in FORMS)
-
-    def save(self, passed=(), clear=()):
-        if not re.fullmatch("[0-9a-f]{64}", self.identity):
-            return False
-        data = {k: v for k, v in self.times.items() if k not in clear}
-        data.update({k: int(time.time()) for k in passed if k in self.keys})
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with NamedTemporaryFile("w", dir=self.path.parent, delete=False) as f:
-                json.dump(data, f)
-            os.replace(f.name, self.path)
-        except OSError:
-            return False
-        self.times = data
-        return True
 
 
 def stopped(s, identity, health):
@@ -87,10 +44,19 @@ def packages_ok():
 def terminal_checks(state, s):
     import MetaTrader5 as mt5
     identity = s.terminal.identity
+    def unchanged():
+        current = inspect_state(state)
+        if s.mode == "review":
+            # Windows has already required explicit review of the previous session.
+            return (current.mode == "review" and current.stop_set and current.health == "offline"
+                    and current.session == s.session and current.stop_token == s.stop_token
+                    and current.terminal == s.terminal and not current.details.get("management_review"))
+        return stopped(current, identity, s.health)
+
     with worker_lock(state):
         path = configured_target(state).terminal
         hwnd = terminal_windows().get(path)
-        if not hwnd or not stopped(inspect_state(state), identity, s.health):
+        if not hwnd or not unchanged():
             raise ValueError("terminal changed")
         try:
             if not mt5.initialize(path=str(path), timeout=8000):
@@ -118,11 +84,51 @@ def terminal_checks(state, s):
                     break
             flat = not s.terminal.real and mt5.positions_get() == mt5.orders_get() == ()
             api = verify()
-            if terminal_windows().get(path) != hwnd or not stopped(inspect_state(state), identity, s.health):
+            if terminal_windows().get(path) != hwnd or not unchanged():
                 raise ValueError("terminal changed")
             return live, flat, api
         finally:
             mt5.shutdown()
+
+
+def setup_issue(state, terminal):
+    history = Progress(state, terminal.identity)
+    if not terminal.real and not history.rehearsed():
+        return "ตั้งค่าครั้งแรก • ซ้อมคำสั่งเดโมให้ครบ 4 แบบ"
+    if not windows_receipt(state, history):
+        return "ไปที่ TradingView เพื่อตรวจ TEST สำหรับบัญชีและ Webhook นี้"
+    return ""
+
+
+def windows_prestart(state, snapshot):
+    """Run off the Tk thread. The launcher still verifies the saved HTTPS endpoint and stop token."""
+    def unchanged():
+        now = inspect_state(state)
+        return (now.mode == snapshot.mode and now.mode in ("stopped", "review")
+                and now.stop_set and now.health == "offline" and now.configured
+                and now.stop_token == snapshot.stop_token and now.session == snapshot.session
+                and now.terminal == snapshot.terminal and not now.terminal.issue
+                and now.terminal.identity and not now.details.get("management_review"))
+
+    changed = "บัญชีหรือสถานะเปลี่ยน ตรวจ MT5 ก่อนเริ่มอีกครั้ง"
+    if not unchanged():
+        return changed
+    issue = setup_issue(state, snapshot.terminal)
+    if issue:
+        return issue
+    if not packages_ok():
+        return "ตรวจส่วนประกอบ Windows ไม่ผ่าน • เปิดตรวจระบบเพื่อดูรายละเอียด"
+    if clock_status()[0] != 1:
+        return "ตรวจเวลาเครื่องและอินเทอร์เน็ตอีกครั้ง"
+    try:
+        live, _, _ = terminal_checks(state, snapshot)
+    except (ImportError, RuntimeError, ValueError, OSError):
+        return "ตรวจบัญชี MT5 และกราฟ GOLD อีกครั้ง"
+    if not live:
+        return "รอราคา GOLD ใหม่แล้วกดเริ่มอีกครั้ง"
+    if not unchanged():
+        return changed
+    return setup_issue(state, snapshot.terminal)
 
 
 @dataclass(frozen=True)

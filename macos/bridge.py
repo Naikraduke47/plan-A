@@ -352,9 +352,9 @@ class Bridge:
             return setup.diagnose(STATE, msg["identity"], msg["native"], valid)
         if action == "skip_demo" and not self.worker:
             h = setup.History(STATE, msg["identity"])
-            if not h.save(("skip",), ("demo",)):
+            if "demo" not in h.times and not h.save(("skip",)):
                 raise ValueError("บันทึกผลไม่ได้ ให้ตรวจบัญชีก่อน")
-            return "ข้ามเดโม • ยังไม่ผ่านการทดสอบส่งคำสั่ง"
+            return "ข้ามเดโมรอบนี้ • เก็บประวัติเดิมไว้"
         if action == "demo_once" and self.serving and not self.worker:
             identity = msg["identity"]
             if (msg.get("confirmed") is not True or not self.test_id or msg.get("test_id") != self.test_id
@@ -430,8 +430,8 @@ class Bridge:
             if save:
                 terminal = bot_status.inspect_state(STATE).terminal
                 proof = setup.test_proof(STATE, terminal.identity)
-                if terminal.identity != msg["identity"] or terminal.issue or not proof or not proof.save(clear=("test","cli")):
-                    raise ValueError("ตรวจบัญชีและสิทธิ์บันทึกผล TEST แล้วลองอีกครั้ง")
+                if terminal.identity != msg["identity"] or terminal.issue or not proof:
+                    raise ValueError("ตรวจบัญชีและ Webhook แล้วลองอีกครั้ง")
                 self.test_error = ""
                 self.outage = None
                 self.test_identity = terminal.identity

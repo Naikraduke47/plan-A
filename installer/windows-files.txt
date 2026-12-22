@@ -5,7 +5,7 @@ install-agent.ps1 link-ngrok-private.ps1 mt5_accounts.py mt5_labels.py mt5_scree
 order_management.py panel_state.py planb_actions.py planb_demo_check.py
 planb_order_once.py planb_pending.py planb.py planb_rehearsal.py
 preview_orders.py receiver.py releases.py update_kit.py windows_update.py session_confirmation.py
-setup-assistant.ps1 setup_panel.py self_service.py guided_setup.py setup-windows.ps1 signals.py
+setup-assistant.ps1 setup_panel.py self_service.py setup_history.py guided_setup.py setup-windows.ps1 signals.py
 start-receiver.ps1 status-shortcut.ps1 test_agent_demo.py test_bot_status.py
 test_castle_preview.py test_demo_target.py test_desktop_pending.py test_desktop_worker.py
 test_desktop_recheck.py test_entry_price.py test_first_run_button.py test_first_run.py test_first_run_ui.py

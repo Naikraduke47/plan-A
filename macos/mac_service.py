@@ -1,7 +1,6 @@
 """Wine-side setup operations. Return fixed descriptions, never terminal data."""
 from contextlib import closing, redirect_stdout
 import sqlite3
-import hashlib
 import io
 import os
 import sys
@@ -10,30 +9,10 @@ import time
 import bot_status
 import receiver
 from mt5_accounts import configured_target, terminal_windows
-from self_service import FORMS, Progress, stopped, terminal_checks, failure
+from setup_history import FORMS, Progress as History, test_proof
+from self_service import stopped, terminal_checks, failure
 from mt5_screen import ensure, mt5
 from updates import VERSION
-
-
-class History(Progress):
-    version = VERSION
-    keys = (*Progress.keys, "bound", "price", "ngrok", "checked", "connected", "cli")
-
-
-def test_proof(state, identity):
-    # This is evidence of a previous connectivity test, never a reusable
-    # TradingView ID, order permission, or consent for a supervised demo.
-    if not identity:
-        return None
-    try:
-        url = (state / "webhook-url.txt").read_bytes()
-        route = (state / "route.key").read_bytes()
-    except OSError:
-        return None
-    if not url or not route:
-        return None
-    scope = hashlib.sha256(b"mac-test-v1\0" + identity.encode() + b"\0" + url + b"\0" + route)
-    return History(state, scope.hexdigest())
 
 
 def save_test(state, identity, proof, *, cli=False):
@@ -91,10 +70,12 @@ def previous_probe(state):
 def progress(state, identity):
     h = History(state, identity)
     proof = test_proof(state, identity)
-    return dict(times=h.times, fresh=[key for key in h.keys if h.recent(key)],
+    return dict(times=h.times, fresh=[key for key in ("system", "price") if h.recent(key)],
+                forms=[f for f in FORMS if f in h.times],
+                tested_at=proof.times.get("test") if proof else None,
                 tested=bool(proof and proof.times.get("test")),
                 cli=proof.times.get("cli") if proof and proof.times.get("test") else None,
-                count=sum(h.recent(f) for f in FORMS), version=VERSION)
+                count=sum(f in h.times for f in FORMS), version=VERSION)
 
 
 def quote_test(state, identity):
@@ -129,6 +110,11 @@ def guard(state, identity, health, demo=False):
     return s
 
 
+def wine_ready():
+    return (sys.version_info[:2] == (3,14) and sys.maxsize > 2**32
+            and os.environ.get("NONG_ZUUS_MAC") == "1")
+
+
 def diagnose(state, identity, native, probe_ok):
     s = bot_status.inspect_state(state)
     ensure(identity == s.terminal.identity, "บัญชีเปลี่ยน กดตรวจระบบอีกครั้ง")
@@ -138,8 +124,7 @@ def diagnose(state, identity, native, probe_ok):
                      good if ok else remedy, page])
 
     add("Mac", native.get("mac"), "แพ็กเกจพร้อม", "ซ่อมการติดตั้ง Mac", "update")
-    wine = (sys.version_info[:2] == (3,14) and sys.maxsize > 2**32
-            and os.environ.get("NONG_ZUUS_MAC") == "1")
+    wine = wine_ready()
     add("Wine", wine, "ตัวเชื่อมตอบกลับ", "ตรวจ MetaTrader 5 และ Wine", "account")
     clock = bot_status.clock_status()[0] == 1
     add("เวลา", clock, "ตรงเวลา", "เปิดวันเวลาอัตโนมัติใน Mac", "time")
@@ -226,10 +211,11 @@ def prestart(state, identity, health, demo=False):
     from readiness import next_step
     action = next_step(progress(state, identity), s.terminal.real, s.configured)
     ensure(not action, action[0] if action else "")
+    ensure(wine_ready(), "ตรวจระบบและตัวเชื่อม Wine อีกครั้ง")
     ensure(bot_status.clock_status()[0] == 1, "ตรวจเวลา Mac อีกครั้ง")
     live, flat, _ = terminal_checks(state, s)
     ensure(live, "รอราคา GOLD ใหม่แล้วตรวจอีกครั้ง")
     if demo:
         demo_chart(state, identity)
         ensure(flat and History(state,identity).rehearsed(),
-               "ใช้เดโมที่ผูกครั้งแรก Trade ว่าง และซ้อม 4/4 ภายใน 24 ชั่วโมง")
+               "ใช้เดโมที่ผูกครั้งแรก Trade ว่าง และซ้อม 4/4")
