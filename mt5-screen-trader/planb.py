@@ -71,6 +71,7 @@ PREP = re.compile(
     rf"PREP \((?P<bias>LONG|SHORT)\): XAUUSD ตั้ง (?P<stop>Buy|Sell) Stop "
     rf"\(ราคา (?P<quote>Ask|Bid)\): (?P<entry>{PRICE})" + LEVELS
     + r" หมดอายุ: (?P<expires>[0-9]{2}:[0-9]{2}:[0-9]{2}) \(เวลาไทย\) [—–-] ไม่เบรกให้ยกเลิก"
+    + rf"(?: TV-Price: (?P<tv_price>{PRICE}))?"
 )
 FILLED = re.compile(
     rf"(?P<stop>BUY|SELL) STOP FILLED \(ออเดอร์เติมแล้ว ห้ามเข้าซ้ำ\): XAUUSD Entry: (?P<entry>{PRICE})"
@@ -96,6 +97,8 @@ def parse_event(body):
                 raise ValueError("inconsistent stop direction")
             clock_time.fromisoformat(fields["expires"])
             event["expires_thai"] = fields["expires"]
+            if fields["tv_price"] is not None:
+                event["tv_price"] = str(number(fields["tv_price"]))
         entry, sl, tp, lots = (number(fields[key]) for key in ("entry", "sl", "tp", "lots"))
         planned = entry
         if fields.get("gap") is not None:
@@ -133,7 +136,7 @@ def parse_message(body):
             raise ValueError("invalid management metadata")
         stamp = datetime.fromisoformat(lines[-1][9:])
         event = parse_event("\n".join(lines[:-2]))
-        if stamp.tzinfo is None or event["stage"] not in {"PREP", "CANCEL", "BREAKEVEN"}:
+        if stamp.tzinfo is None or event["stage"] not in {"PREP", "FILLED", "CANCEL", "BREAKEVEN"}:
             raise ValueError("invalid management message")
         from signals import check_signal_time
         check_signal_time(stamp.timestamp())

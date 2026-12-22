@@ -17,7 +17,7 @@ class Setup {
             stream.Position = 0;
             using(var zip = new ZipArchive(stream, ZipArchiveMode.Read)) {
                 foreach(string name in new [] {"setup-assistant.ps1","setup_panel.py","mt5_accounts.py","mt5_labels.py","entry_report.py","bot_status.py",
-                        "setup-windows.ps1","requirements-windows.txt","trade_policy.py","VERSION",
+                        "setup-windows.ps1","requirements-windows.txt","trade_policy.py","stop_fallback.py","VERSION",
                         "guided_setup.py","self_service.py","setup_history.py","preview_orders.py","agent_demo.py",
                         "windows_demo.py","uninstall.ps1"}) {
                     if(zip.GetEntry(name)==null) throw new InvalidDataException(name);

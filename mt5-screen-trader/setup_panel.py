@@ -230,6 +230,7 @@ class AccountPicker(tk.Frame):
             panel.status.set("บัญชีหรือสถานะเปลี่ยนไป กรุณารีเฟรชก่อนสลับ")
             return
         panel.parent.management.set(False)
+        panel.parent.fallback.set(False)
         panel.check_after = None
         panel.key = "switch"
         panel.status.set("กำลังสลับและตรวจสอบบัญชีใน MT5…")
@@ -330,6 +331,10 @@ class SetupPanel:
         self.manage = tk.Checkbutton(f,text="ครั้งถัดไป ให้บอทจัดการ CANCEL และ BREAKEVEN",bg="white",wraplength=width-115,
                                     variable=parent.management,font=("Leelawadee UI",12))
         self.manage.pack(anchor="w")
+        self.fallback = tk.Checkbutton(f, text="เดโมรอบถัดไป • ให้ Virtual Stop และ FILLED Recovery เปิด Market แทน Stop ที่วางไม่ได้",
+                                       bg="white", wraplength=width-115, justify="left", state="disabled",
+                                       variable=parent.fallback, font=("Leelawadee UI",12))
+        self.fallback.pack(anchor="w")
         note("บัญชีจริงต้องยืนยันก่อนเริ่มทุกครั้ง • จัดการเฉพาะไม้บอทที่มี Ref-ID, Sent-At และสิทธิ์ API")
         f = page("tv", " TradingView ")
         button("เชื่อม ngrok • เจ้าของกรอกโทเคนเอง","ngrok")
@@ -487,6 +492,7 @@ class SetupPanel:
         self.account.set(s.terminal.account + ("  •  รับ TEST" if s.health == "record-only" else ""))
         self.manage.configure(state="normal" if not self.pending and identity and self.api_identity == identity
                               else "disabled")
+        self.fallback.configure(state="normal" if not self.pending and identity and not s.terminal.real else "disabled")
         if self.pending and self.pending.done():
             future, self.pending = self.pending, None
             self.parent.next_state = 0

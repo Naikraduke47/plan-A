@@ -249,11 +249,13 @@ class Bridge:
         return dict(mode=mode, connected=bool(self.serving and self.address and self.tunnel == "ready"
                     and s.health in ("record-only", "demo", "live")), needs_verification=s.terminal.issue == VERIFY, stop_set=s.stop_set, stale_list=stale, active=active, account=s.terminal.account, issue=s.terminal.issue,
                     management_review=s.details.get("management_review"),
+                    fallback=bool(active and s.details.get("fallback")),
                     real=s.terminal.real, identity=s.terminal.identity, health=s.health,
                     bound=s.rows["บัญชีที่ตั้งไว้"][0] == 1, configured=s.configured, clock=self.clock,
                     counts=panel_state.counts(s), last=panel_state.last_order(s),
                     same_order=bool(s.entry and s.order and s.entry.key == s.order.key),
                     entry=panel_state.latest_entry(s), system_issue=issue,
+                    chart_notice=panel_state.chart_notice(s),
                     entry_prices=s.entry.prices if s.entry and (not active or s.entry.session == s.session) else "",
                     progress=dict(setup.progress(STATE, identity), previous=self.previous_probe), demo=self.demo.view() if self.demo else None,
                     events=[" • ".join(filter(None, (e.line(), e.result, e.points, e.prices))) for e in s.events or ()],
@@ -287,13 +289,15 @@ class Bridge:
         self.address = public
         self.tunnel = "ready"
 
-    def start(self, identity, manage=False):
+    def start(self, identity, manage=False, fallback=False):
         if type(manage) is not bool:
             raise ValueError("invalid management flag")
         if not self.address or self.worker:
             raise ValueError("Webhook not ready")
         self.link(self.address, False)
         s = bot_status.inspect_state(STATE)
+        if type(fallback) is not bool or (fallback and s.terminal.real):
+            raise ValueError("Virtual Stop ใช้กับบัญชีเดโมเท่านั้น")
         if (not identity or s.terminal.identity != identity or s.terminal.issue or not s.configured
                 or s.health != "record-only" or not STOP.is_file() or not self.clock or self.clock[0] != 1):
             raise ValueError("ตรวจบัญชี เวลา และ Webhook ก่อนเริ่ม")
@@ -312,7 +316,7 @@ class Bridge:
 
         def work():
             try:
-                mt5_worker.run_desktop(STATE, sid, confirm=self.confirm, manage=manage)
+                mt5_worker.run_desktop(STATE, sid, confirm=self.confirm, manage=manage, fallback=fallback)
             except Exception as exc:
                 self.failure = reason_text(str(exc)).replace("Windows","Mac")
             finally:
@@ -444,7 +448,7 @@ class Bridge:
             suffix = "" if action == "copy" else VERSION_PATHS[action.removeprefix('copy_')]
             return self.address + receiver.route(STATE) + suffix
         elif action == "start":
-            self.start(msg["identity"], msg.get("manage", False))
+            self.start(msg["identity"], msg.get("manage", False), msg.get("fallback", False))
         elif action == "approve" and self.challenge and msg.get("challenge") == self.challenge:
             self.approval = self.challenge
         elif action == "stop":

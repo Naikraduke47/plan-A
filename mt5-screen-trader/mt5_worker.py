@@ -32,13 +32,15 @@ def worker_lock(state):
 
 
 def process(journal, signal, mode, broker, form_factory, stopped, confirm_seconds=8,
-            max_adverse_points=None, desktop_target=None, clock_check=None):
+            max_adverse_points=None, desktop_target=None, clock_check=None, entry_guard=None):
     phase, form, dispatch_allowed = "preparing", None, False
     price_note = ""
 
     def check_price():
         tick, point = broker.validate(signal)
         comparison = EntryPrice.compare(signal.side, signal.entry, tick.bid, tick.ask, point)
+        if entry_guard:
+            comparison = entry_guard(tick, comparison)
         age = time.time() - signal.sent
         try:
             note = comparison.check(max_adverse_points)
@@ -78,6 +80,8 @@ def process(journal, signal, mode, broker, form_factory, stopped, confirm_second
         if max_adverse_points is not None and signal.entry is None:
             raise ValueError("entry reference is required for the price check")
         broker.validate(signal, wait=5)
+        if entry_guard:
+            price_note = check_price()
         form = form_factory()
         signal.fresh()
         if stopped():
@@ -180,7 +184,7 @@ def run(state, mode, max_adverse_points=None):
             mt5.shutdown()
 
 
-def run_desktop(state, session, *, confirm=None, manage=None):
+def run_desktop(state, session, *, confirm=None, manage=None, fallback=None):
     from activity import update_book
     from demo_target import use_desktop_target
     from mt5_screen import DemoTerminal, OrderForm, mt5
@@ -236,6 +240,12 @@ def run_desktop(state, session, *, confirm=None, manage=None):
                     raise ValueError("Check MT5 history for an unconfirmed submission")
                 journal.mark(signal.signal_id, "uncertain", "filled", evidence)
             mode = "live" if target.account_type == "real" else "demo"
+            if fallback is None:
+                fallback = (os.environ.get("NONG_ZUUS_MAC") != "1" and os.environ.get("NONG_ZUUS_PANEL") == "1"
+                            and os.environ.get("NONG_ZUUS_FALLBACK") == target.identity)
+            if type(fallback) is not bool or (fallback and mode != "demo"):
+                raise ValueError("Virtual Stop requires demo account")
+            details["fallback"] = fallback
             # Only the Windows launcher uses the legacy environment switch.
             if manage is None:
                 manage = os.environ.get("NONG_ZUUS_MAC") != "1" and os.environ.get("NONG_ZUUS_MANAGE") == "1"
@@ -248,7 +258,7 @@ def run_desktop(state, session, *, confirm=None, manage=None):
             broker.desktop_book = DesktopBook(mt5, journal, broker, target, manage)
             details["management"] = manage
             started = time.time()
-            feed = PendingFeed(journal, broker, started)
+            feed = PendingFeed(journal, broker, started, fallback=fallback)
             renew_at = 0
             paused = False
 
@@ -267,7 +277,7 @@ def run_desktop(state, session, *, confirm=None, manage=None):
                     if paused:
                         clock.verify()
                         started = time.time()
-                        feed = PendingFeed(journal, broker, started)
+                        feed = PendingFeed(journal, broker, started, fallback=fallback)
                         details["reason"] = ""
                         renew_at = 0
                         paused = False
@@ -301,7 +311,7 @@ def run_desktop(state, session, *, confirm=None, manage=None):
                     break
                 signal = journal.next(mode)
                 if not signal:
-                    time.sleep(0.25)
+                    time.sleep(0.1)
                     continue
                 process(journal, signal, mode, broker, OrderForm, stopped,
                         max_adverse_points=DEFAULT_MAX_ADVERSE_POINTS if signal.entry else None, desktop_target=target)

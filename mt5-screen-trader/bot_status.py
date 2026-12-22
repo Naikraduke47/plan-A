@@ -73,6 +73,9 @@ def latest_pending(path, identity):
     if side not in ("BUY", "SELL"):
         return 2, "ตรวจ Pending ใน MT5"
     color, result = {"placed": (0, "เคยวางแล้ว • ดูสถานะล่าสุดใน MT5"),
+                     "watching": (0, "Virtual Stop เฝ้าราคา"),
+                     "recoverable": (0, "รอ FILLED เพื่อประเมิน Market"),
+                     "fallback": (0, "ตรวจผล Market สำรองในประวัติ"),
                      "canceled": (1, "ยกเลิกแล้ว"),
                      "canceled_mismatch": (2, "ยกเลิกแล้ว • ค่าที่ส่งไม่ตรง"),
                      "skipped": (0, "ข้าม")}.get(row[2], (2, "รอตรวจสอบใน MT5"))

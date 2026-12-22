@@ -14,7 +14,7 @@ import win32event
 import win32gui
 
 from bot_status import Snapshot, TerminalStatus, clock_status, inspect_state, summary
-from panel_state import VERSION, check_version, connection, control, counts, help_text, last_order, latest_signal, run_control
+from panel_state import VERSION, chart_notice, check_version, connection, control, counts, help_text, last_order, run_control
 from panel_state import MARKET_RULE, entry_result, latest_entry, system_issue
 from receiver import STATE, check_tunnel
 from self_service import setup_issue, windows_prestart
@@ -25,11 +25,13 @@ NAVY, MUTED, GREEN, RED = "#10384b", "#475e70", "#00674f", "#a4242f"
 PALE, BLUE, AMBER = "#eff5f8", "#145885", "#934000"
 
 
-def checked_control(action, snapshot, *, manage=False):
+def checked_control(action, snapshot, *, manage=False, fallback=False):
     if action == "Start":
         issue = windows_prestart(STATE, snapshot)
         if issue:
             return issue
+    if fallback:
+        return run_control(action, snapshot, manage=manage, fallback=True)
     return run_control(action, snapshot, manage=manage)
 
 
@@ -82,6 +84,7 @@ class Panel:
         self.notice = self.action = ""
         self.details = None
         self.management = tk.BooleanVar(root, value=False)
+        self.fallback = tk.BooleanVar(root, value=False)
         self.release = None
         self.update_text = tk.StringVar(root, value="กำลังตรวจรุ่น…")
         self.warned = False
@@ -210,12 +213,13 @@ class Panel:
             data["รับสัญญาณ"] = link
             if s.details.get("management"):
                 data["รับสัญญาณ"] += " • จัดการ SL / Pending"
+            if s.details.get("fallback"):
+                data["รับสัญญาณ"] += " • Virtual Stop + FILLED Recovery"
             if not ok and active and not terminal.issue:
                 level = 0 if self.tunnel is None and link == "กำลังตรวจสอบ" else 2
                 if level == 2:
                     hint = "ตรวจอินเทอร์เน็ตและระบบรับสัญญาณ"
-            if s.events and s.events[0].stage not in ("SIGNAL", "PREP"):
-                data["สัญญาณอื่น"] = latest_signal(s)
+            data["สัญญาณอื่น"] = chart_notice(s)
             data["จำนวนไม้ GOLD"] = counts(s) or "ตรวจจำนวนใน MT5"
         elif s.mode in ("stopped", "review") and s.details.get("account_key") and not starting:
             data["จำนวนไม้ GOLD"] = counts(s) or "ตรวจจำนวนใน MT5"
@@ -293,8 +297,11 @@ class Panel:
         self.stopping = action == "Stop"
         self.block_until = time.monotonic() + 0.75
         manage = self.management.get() and action == "Start"
+        fallback = self.fallback.get() and action == "Start" and not self.s.terminal.real
+        self.fallback.set(False)
         self.management.set(False)
-        self.tasks[action] = (self.generation, self.pool.submit(checked_control, action, self.s, manage=manage))
+        self.tasks[action] = (self.generation, self.pool.submit(checked_control, action, self.s,
+                                                             manage=manage, fallback=fallback))
         self.next_state = 0
         self.render()
 
@@ -324,6 +331,7 @@ class Panel:
                 if old and (old.terminal.identity != self.s.terminal.identity or
                             (self.s.terminal.issue and not old.terminal.issue)):
                     self.management.set(False)
+                    self.fallback.set(False)
                     self.notice = ""
                     if self.details and self.details.winfo_exists():
                         self.details.destroy()
@@ -358,7 +366,8 @@ class Panel:
             changed = True
         if now >= self.next_state and "state" not in self.tasks:
             self.tasks["state"] = (self.generation, self.pool.submit(inspect_state, STATE))
-            self.next_state = now + (1 if self.stopping or "Start" in self.tasks else 3)
+            active = self.s and self.s.mode == "running"
+            self.next_state = now + (1 if active or self.stopping or "Start" in self.tasks else 3)
         if now >= self.next_clock and "clock" not in self.tasks:
             self.tasks["clock"] = (0, self.pool.submit(clock_status))
         if (self.s and self.s.mode == "running" and self.s.health in ("demo", "live")

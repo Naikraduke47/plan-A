@@ -28,29 +28,63 @@ def check_pending(broker, event, received):
             f"{event['side']} STOP {LOT} lot, retcode={result.retcode}, {result.comment}")
 
 
-def pending_request(broker, event, received, lots):
+class StopTooClose(ValueError):
+    """Only this preflight failure may qualify for a new demo quote."""
+
+
+class StopCrossed(ValueError):
+    """An observed crossing disqualifies the original pending order."""
+
+
+def stop_gap(buy, entry, tick):
+    return entry - Decimal(str(tick.ask)) if buy else Decimal(str(tick.bid)) - entry
+
+
+def pending_request(broker, event, received, lots, *, trace=None, wait=6, guard=None, at_click=False):
     broker.account()
     ensure(event["symbol"] == "XAUUSD" and event["side"] in ("BUY", "SELL"), "unexpected instrument or side")
-    check_available(broker)
-    tick = broker.quote(6, require_new=True)
+    if not at_click:  # The desktop book was just checked before recording 'submitting'.
+        check_available(broker)
+    entry, sl, tp = (number(event[k]) for k in ("entry", "sl", "tp"))
+    buy = event["side"] == "BUY"
+
+    def observe(tick):
+        trace.observe(tick)
+        if guard:
+            guard()
+        # Stop on any observed crossing, even if the next tick moves back.
+        if stop_gap(buy, entry, tick) <= 0:
+            trace.record(tick, mt5.symbol_info(broker.symbol))
+            raise StopCrossed("stop entry crossed")
+
+    if trace is None:
+        tick = broker.quote(wait, require_new=True)
+    else:
+        # The form has already been checked against a fresh tick. At the button
+        # read the latest quote again without waiting for another price change.
+        tick = broker.quote(0 if at_click else wait, require_new=not at_click, observe=observe)
     now = time.time()
     expiry = expiry_utc(event["expires_thai"], received, now)
     info = mt5.symbol_info(broker.symbol)
     ensure(info and info.trade_mode == mt5.SYMBOL_TRADE_MODE_FULL, "symbol unavailable")
     validate_volume(info, lots)
-    entry, sl, tp = (number(event[k]) for k in ("entry", "sl", "tp"))
-    buy = event["side"] == "BUY"
     tick_size = Decimal(str(info.trade_tick_size))
     ensure(tick_size > 0 and all(p % tick_size == 0 for p in (entry, sl, tp)), "price off tick grid")
     distance = Decimal(str(info.point)) * info.trade_stops_level
-    gap = entry - Decimal(str(tick.ask)) if buy else Decimal(str(tick.bid)) - entry
-    ensure(gap > 0 and gap >= distance, "stop entry crossed or too close to quote")
+    ensure(info.point > 0 and distance >= 0, "invalid broker quote")
+    if trace is not None:
+        trace.record(tick, info)
+    gap = stop_gap(buy, entry, tick)
+    if gap <= 0:
+        raise StopCrossed("stop entry crossed")
     ensure((sl < entry < tp if buy else tp < entry < sl) and min(abs(entry-sl), abs(entry-tp)) >= distance,
            "invalid SL/TP distances")
     # MT5 broker wall time can differ from UTC. Use the offset of a newly observed tick.
     delta = tick.time - now
     offset = round(delta / 900) * 900
     ensure(-60 <= delta - offset <= 5 and abs(offset) <= 14 * 3600, "uncertain broker clock")
+    if gap < distance:
+        raise StopTooClose("stop entry too close")
     return dict(action=mt5.TRADE_ACTION_PENDING, symbol=broker.symbol, volume=float(lots),
                    type=mt5.ORDER_TYPE_BUY_STOP if buy else mt5.ORDER_TYPE_SELL_STOP,
                    price=float(entry), sl=float(sl), tp=float(tp), type_time=mt5.ORDER_TIME_SPECIFIED,

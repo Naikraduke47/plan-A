@@ -57,6 +57,21 @@ class SessionTests(unittest.TestCase):
             self.launch.assert_called_once()
             self.assertIs(self.launch.call_args.kwargs["manage"], False)
 
+    def test_demo_only_market_fallback_flag(self):
+        self.b.link(self.b.address, True)
+        terminal = SimpleNamespace(identity="demo", issue="", real=True)
+        status = SimpleNamespace(details={}, health="record-only", configured=True, terminal=terminal)
+        with patch("bridge.bot_status.inspect_state", return_value=status):
+            with self.assertRaises(ValueError):
+                self.b.handle(dict(action="start", identity="demo", fallback=True))
+            terminal.real = False
+            with self.assertRaises(ValueError):
+                self.b.handle(dict(action="start", identity="demo", fallback="1"))
+            self.launch.assert_not_called()
+            self.b.handle(dict(action="start", identity="demo", fallback=True))
+            self.b.worker.join(3)
+            self.assertIs(self.launch.call_args.kwargs["fallback"], True)
+
     def test_explicit_api_check_and_flag(self):
         self.b.link(self.b.address, True)
         terminal = SimpleNamespace(identity="demo", issue="")

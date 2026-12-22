@@ -87,13 +87,15 @@ class DemoTerminal:
         ensure(Path(terminal.path) == local_target().terminal.parent and account.trade_allowed, "wrong terminal or account disabled")
         return account
 
-    def quote(self, wait, require_new=False):
+    def quote(self, wait, require_new=False, *, observe=None):
         if require_new:
             self.last_tick, self.last_change = None, 0.0
         deadline = time.monotonic() + wait
         while True:
             tick = mt5.symbol_info_tick(self.symbol)
             ensure(tick and tick.bid > 0 and tick.ask >= tick.bid, "invalid broker quote")
+            if observe is not None:
+                observe(tick)
             now = time.monotonic()
             if self.last_tick is not None and tick.time_msc != self.last_tick:
                 self.last_change = now
@@ -102,7 +104,7 @@ class DemoTerminal:
                 return tick
             if now >= deadline:
                 raise ValueError("no recent quote update observed")
-            time.sleep(0.1)
+            time.sleep(0.05 if observe is not None else 0.1)
 
     def validate(self, signal, wait=0):
         signal.fresh()

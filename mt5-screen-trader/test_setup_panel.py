@@ -40,7 +40,7 @@ class SetupTests(unittest.TestCase):
 
     def test_switch_requires_explicit_confirmation_and_unchanged_source(self):
         self.s.terminal.account = "บัญชีทดลอง ••••1111"
-        panel = Obj(pending=None, parent=Obj(s=self.s, pool=Mock(), management=Mock()),
+        panel = Obj(pending=None, parent=Obj(s=self.s, pool=Mock(), management=Mock(), fallback=Mock()),
                     status=Mock(), window=Mock())
         item = Account(12222, "", "Navigator")
         listing = AccountList(Path("terminal64.exe"), 100, "demo", (item,))
@@ -61,6 +61,7 @@ class SetupTests(unittest.TestCase):
             setup.AccountPicker.confirm(picker)
             panel.parent.pool.submit.assert_called_once_with(setup.switch_account, self.root, listing, item)
             panel.parent.management.set.assert_called_once_with(False)
+            panel.parent.fallback.set.assert_called_once_with(False)
 
     def test_ambiguous_suffix_blocks_switch(self):
         panel = Obj(pending=None, parent=Obj(s=self.s, pool=Mock()), status=Mock())
@@ -147,6 +148,15 @@ class SetupTests(unittest.TestCase):
                 self.assertNotIn("รับ TEST รอบนี้แล้ว",check())
                 self.assertFalse(SetupGuide.verified(guide))
                 self.assertFalse(windows_receipt(self.root, history))
+
+    def test_fallback_opt_in_bound_to_one_demo_start(self):
+        with patch("panel_state.subprocess.run", return_value=Obj(returncode=0)) as run, \
+                patch.dict("os.environ", NONG_ZUUS_FALLBACK="old"):
+            for action, flag, real, expected in (("Start",True,False,"demo"), ("Start",False,False,None),
+                                                 ("Start",True,True,None), ("Stop",True,False,None)):
+                self.s.terminal.real = real
+                run_control(action, self.s, fallback=flag)
+                self.assertEqual(run.call_args.kwargs["env"].get("NONG_ZUUS_FALLBACK"), expected)
 
     def test_management_opt_in_not_inherited(self):
         with patch("panel_state.subprocess.run",return_value=Obj(returncode=0)) as run:

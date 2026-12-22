@@ -5,6 +5,12 @@ from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock, patch
+from types import SimpleNamespace as Obj
+from dataclasses import replace
+import activity
+import entry_report
+import planb_demo_check as check
+from mt5_screen import mt5
 
 from demo_target import DemoTarget
 import planb
@@ -54,9 +60,10 @@ class PendingSessionTests(unittest.TestCase):
         self.bar = 1800000000
         self.target = DemoTarget(1234, Path("terminal64.exe"))
         self.broker = Mock(symbol="GOLD")
-        self.enterContext(patch("planb_pending.local_target", return_value=self.target))
+        self.target_mock = self.enterContext(patch("planb_pending.local_target", return_value=self.target))
         self.enterContext(patch("time.time", return_value=self.bar + 2))
         self.feed = PendingFeed(self.journal, self.broker, self.bar - 1)
+        self.journal.desktop_update("a"*32, self.bar-1, "running", {"account_key": self.target.identity}, "demo")
         self.event = dict(stage="PREP", symbol="XAUUSD", side="SELL", entry="3000",
                           sl="3010", tp="2990", lots="0.28",
                           expires_thai=datetime.fromtimestamp(self.bar + 180, THAI).strftime("%H:%M:%S"))
@@ -65,6 +72,11 @@ class PendingSessionTests(unittest.TestCase):
         self.enterContext(patch("planb_pending.mt5.order_check", return_value=Mock(retcode=0)))
         self.click = self.enterContext(patch("planb_pending.win32gui.SendMessageTimeout"))
         self.match = self.enterContext(patch("planb_pending.matching_order", return_value=987))
+        self.active = self.enterContext(patch.object(mt5, "orders_get", return_value=()))
+        self.history = self.enterContext(patch.object(mt5, "history_orders_get", return_value=()))
+        self.deals = self.enterContext(patch.object(mt5, "history_deals_get", return_value=()))
+        self.positions = self.enterContext(patch.object(mt5, "positions_get", return_value=()))
+        self.send = self.enterContext(patch.object(mt5, "order_send", side_effect=AssertionError("no orders")))
 
     def status(self):
         with closing(self.journal.connect()) as db:
@@ -82,14 +94,275 @@ class PendingSessionTests(unittest.TestCase):
             note = db.execute("SELECT note FROM desktop_pending").fetchone()[0]
         self.assertIn("แท่งถัดไป", reason_text(note))
 
+    def events(self):
+        return activity.read_events(self.journal.path, self.feed.account_key)
+
+    def quote_path(self, *bids):
+        self.request.side_effect = check.pending_request
+        self.enterContext(patch.object(mt5, "symbol_info", return_value=Obj(
+            trade_mode=mt5.SYMBOL_TRADE_MODE_FULL, trade_tick_size=.01, point=.01,
+            trade_stops_level=20, volume_min=.01, volume_step=.01, volume_max=10)))
+        prices = iter(bids)
+        def quote(wait, **kwargs):
+            bid = next(prices)
+            tick = Obj(bid=bid, ask=round(bid+.02, 2), time=self.bar+2)
+            kwargs["observe"](tick)
+            return tick
+        self.broker.quote.side_effect = quote
+
+    def test_real_too_close_no_retry_and_private_report(self):
+        self.target_mock.return_value = replace(self.target, account_type="real")
+        self.feed = PendingFeed(self.journal, self.broker, self.bar - 1)
+        self.journal.desktop_update("b"*32, self.bar-1, "running", {"account_key":self.feed.account_key}, "live")
+        self.quote_path(3000.08)
+        planb.record(self.journal, dict(self.event, tv_price="3000.10"))
+        self.feed.poll(lambda: False)
+        event, = self.events()
+        self.assertIn("ต่ำกว่า", event.result)
+        self.assertIn("ขาด 12 จุด", event.points)
+        self.assertIn("Bid 3000.08", event.prices)
+        self.assertIn("ลบราคากราฟ -2 จุด", event.prices)
+        self.assertIn("รับถึงข้าม", event.prices)
+        report = entry_report.report(self.journal.path, self.feed.account_key, "day", now=self.bar+4)
+        self.assertEqual(report["missed"], 1)
+        self.assertIn("ขาด 12 จุด", report["rows"][0])
+        self.assertIn("Bid 3000.08", report["rows"][0])
+        self.assertFalse(activity.read_events(self.journal.path, self.target.identity))
+        # A chart FILLED just after the next M3 close cannot revive a skipped stop.
+        with patch("time.time", return_value=self.bar+187):
+            self.journal.desktop_update("b"*32, self.bar-1, "running", {"account_key":self.feed.account_key}, "live")
+            planb.record(self.journal, dict(self.event, stage="FILLED"))
+            self.feed.poll(lambda:False)
+        self.assertIn("ไม่ได้ส่งคำสั่ง", self.events()[0].result)
+        self.active.assert_called_once_with(symbol="GOLD")  # Original preflight only.
+        self.history.assert_not_called()
+        self.send.assert_not_called()
+        self.broker.quote.assert_called_once()
+        self.form.open.assert_not_called()
+        self.click.assert_not_called()
+
+    def test_demo_recovers_at_minimum_no_replay(self):
+        self.quote_path(3000.08, 3000.20, 3000.21, 3000.22)
+        planb.record(self.journal, self.event)
+        self.feed.poll(lambda: False)
+        self.feed.poll(lambda: False)
+        event, = self.events()
+        self.assertEqual(event.status, "placed")
+        self.assertIn("ตรวจซ้ำ 1 ครั้ง", event.prices)
+        self.assertIn("รับถึงกดส่ง", event.prices)
+        self.assertIn("ห่าง 22 จุด", event.points)
+        self.assertEqual(self.broker.quote.call_args.args, (0,))
+        self.click.assert_called_once()
+
+    def test_actual_quote_loop_records_first_tick_and_blocks_crossing_at_button(self):
+        from mt5_screen import DemoTerminal
+        self.quote_path()
+        terminal = object.__new__(DemoTerminal)
+        self.broker.quote.side_effect = terminal.quote
+        ticks = [Obj(time=self.bar+2, time_msc=i, bid=bid, ask=bid+.02)
+                 for i, bid in enumerate([3001.5, 3001, 3001, 3002, 2999])]
+        with patch.object(mt5, "symbol_info_tick", side_effect=ticks), patch("time.sleep"):
+            planb.record(self.journal, self.event)
+            self.feed.poll(lambda: False)
+        event, = self.events()
+        self.assertIn("Bid 3001.5", event.prices)
+        self.assertIn("Bid 2999", event.prices)
+        self.assertIn("ผ่าน 100 จุด", event.points)
+        self.form.cancel.assert_called_once()
+        self.click.assert_not_called()
+
+    def test_demo_stays_too_close_is_bounded(self):
+        self.quote_path(3000.08, 3000.09, 3000.1, 3001)
+        planb.record(self.journal, self.event)
+        self.feed.poll(lambda: False)
+        self.assertEqual(self.broker.quote.call_count, 3)
+        self.assertIn("ตรวจซ้ำ 2 ครั้ง", self.events()[0].prices)
+        self.click.assert_not_called()
+
+    def test_demo_too_close_after_window_never_retries(self):
+        self.quote_path(3000.08, 3001)
+        planb.record(self.journal, self.event)
+        with patch("time.time", return_value=self.bar+4):
+            self.feed.poll(lambda: False)
+        self.assertIn("ต่ำกว่า", self.events()[0].result)
+        self.broker.quote.assert_called_once()
+        self.click.assert_not_called()
+
+    def test_stop_while_too_close_does_not_retry(self):
+        self.quote_path(3000.08, 3001)
+        planb.record(self.journal, self.event)
+        self.feed.poll(Mock(side_effect=[False, True]))
+        self.assertIn("หยุดบอท", self.events()[0].result)
+        self.broker.quote.assert_called_once()
+        self.click.assert_not_called()
+
+    def test_account_change_while_too_close_does_not_retry(self):
+        self.quote_path(3000.08, 3001)
+        self.target_mock.side_effect = [self.target, replace(self.target, login=8888)]
+        planb.record(self.journal, self.event)
+        self.feed.poll(lambda: False)
+        self.assertIn("เปลี่ยน", self.events()[0].result)
+        self.broker.quote.assert_called_once()
+        self.click.assert_not_called()
+
+    def test_filled_at_final_guard_blocks_dispatch(self):
+        planb.record(self.journal, self.event)
+        def stopped():
+            if self.request.call_count == 3:
+                planb.record(self.journal, dict(self.event, stage="FILLED"))
+            return False
+        self.feed.poll(stopped)
+        self.form.cancel.assert_called_once()
+        self.click.assert_not_called()
+        self.assertEqual(self.status(), ["skipped"])
+
+    def test_demo_cross_during_recheck_stops_immediately(self):
+        self.quote_path(3000.08, 2999.99, 3001)
+        planb.record(self.journal, self.event)
+        self.feed.poll(lambda: False)
+        self.assertEqual(self.broker.quote.call_count, 2)
+        self.assertIn("ผ่าน 1 จุด", self.events()[0].points)
+        self.click.assert_not_called()
+
+    def test_buy_uses_ask_and_never_retries_at_button(self):
+        self.quote_path(2999, 2999, 2999.98)
+        planb.record(self.journal, dict(self.event, side="BUY", sl="2990", tp="3010"))
+        self.feed.poll(lambda: False)
+        self.assertIn("ตรง Entry", self.events()[0].points)
+        self.assertIn("เทียบ Ask", self.events()[0].prices)
+        self.form.cancel.assert_called_once()
+        self.click.assert_not_called()
+
+    def test_cancel_during_recheck_never_opens_form(self):
+        self.quote_path(3000.08, 3000.5)
+        planb.record(self.journal, self.event)
+        quote = self.broker.quote.side_effect
+        def interrupt(*args, **kwargs):
+            if self.broker.quote.call_count == 2:
+                planb.record(self.journal, dict(self.event, stage="CANCEL"))
+            return quote(*args, **kwargs)
+        self.broker.quote.side_effect = interrupt
+        self.feed.poll(lambda: False)
+        self.feed.poll(lambda: False)
+        self.assertIn("ไม่ได้ส่ง", self.events()[0].result)
+        self.assertIn("CANCEL", self.events()[1].result)
+        self.form.open.assert_not_called()
+        self.click.assert_not_called()
+
+    def test_filled_already_received_before_prepare_never_clicks(self):
+        planb.record(self.journal, self.event)
+        planb.record(self.journal, dict(self.event, stage="FILLED"))
+        self.feed.poll(lambda: False)
+        self.click.assert_not_called()
+        self.assertIn("ไม่ได้ส่ง", self.events()[0].result)
+        self.assertIn("FILLED", self.events()[1].result)
+
     def test_duplicate_prep_and_filled_notification_submit_once(self):
-        for event in (self.event, self.event, dict(self.event, stage="FILLED")):
+        for event in (self.event, self.event):
             planb.record(self.journal, event)
         self.feed.poll(lambda: False)
+        planb.record(self.journal, dict(self.event, stage="FILLED"))
+        self.feed.poll(lambda: False)
+        self.assertIn("ยังยืนยันไม่ได้", self.events()[0].result)
         self.click.assert_called_once()
         self.assertEqual(self.request.call_args.args[-1], Decimal("0.28"))
         self.assertEqual(self.form.setup_stop.call_args.args[0].lots, "0.28")
         self.assertEqual(self.status(), ["placed", "skipped"])
+
+    def placed(self):
+        planb.record(self.journal, self.event)
+        self.feed.poll(lambda: False)
+        tag = self.form.setup_stop.call_args.args[0].tag
+        return Obj(ticket=987, symbol="GOLD", comment=tag, price_open=3000, type=mt5.ORDER_TYPE_SELL_STOP,
+                   volume_initial=.28, volume_current=.28, position_id=0, state=mt5.ORDER_STATE_PLACED)
+
+    def test_followup_rechecks_exact_ticket_after_fill_and_close(self):
+        order = self.placed()
+        self.active.return_value = (order,)
+        fill = dict(self.event, stage="FILLED", entry="2999", gap="1", planned_entry="3000")
+        planb.record(self.journal, dict(stage="SAME_BAR", events=[fill, dict(stage="STOP_LOSS_HIT")]))
+        self.feed.poll(lambda: False)
+        self.assertIn("ยังรอราคา", self.events()[0].result)
+        self.active.assert_called_with(ticket=987)
+        self.active.return_value = ()
+        order.position_id, order.state, order.volume_current = 77, mt5.ORDER_STATE_FILLED, 0
+        self.history.return_value = (order,)
+        self.positions.return_value = (Obj(identifier=88, symbol="GOLD"),)
+        self.deals.return_value = (Obj(order=987, entry=mt5.DEAL_ENTRY_IN, volume=.28, position_id=77, symbol="GOLD"),
+                                   Obj(order=988, entry=mt5.DEAL_ENTRY_OUT, volume=.28, position_id=77, symbol="GOLD"))
+        with patch("planb_pending.time.monotonic", return_value=10**12):
+            self.feed.poll(lambda: False)
+        self.assertIn("จับคู่และปิดแล้ว", self.events()[0].result)
+        self.assertFalse(self.feed.reviews)
+        planb.record(self.journal, fill)
+        self.feed.poll(lambda: False)
+        day = entry_report.report(self.journal.path, self.feed.account_key, "day", now=self.bar+5)
+        self.assertEqual((day["total"], day["entered"]), (1, 1))
+        self.click.assert_called_once()
+        self.send.assert_not_called()
+
+    def test_cancel_after_fill_reports_open_only_with_matching_deals(self):
+        order = self.placed()
+        order.position_id, order.state, order.volume_current = 77, mt5.ORDER_STATE_FILLED, 0
+        self.history.return_value = (order,)
+        self.positions.return_value = (Obj(identifier=77, symbol="GOLD", volume=.28),)
+        self.deals.return_value = (Obj(order=987, entry=mt5.DEAL_ENTRY_IN, volume=.28, position_id=77, symbol="GOLD"),)
+        planb.record(self.journal, dict(self.event, stage="CANCEL"))
+        self.feed.poll(lambda: False)
+        self.assertIn("เปิดอยู่ตอนตรวจ", self.events()[0].result)
+        self.assertNotIn("ยกเลิกแล้ว", self.events()[0].result)
+        self.click.assert_called_once()
+        self.send.assert_not_called()
+
+    def test_partial_fill_remains_unconfirmed_and_read_retries_are_bounded(self):
+        order = self.placed()
+        order.state, order.volume_current = mt5.ORDER_STATE_PARTIAL, .1
+        self.active.return_value = (order,)
+        planb.record(self.journal, dict(self.event, stage="FILLED"))
+        for t in (1, 2, 5, 10, 15):
+            with patch("planb_pending.time.monotonic", return_value=t):
+                self.feed.poll(lambda:False)
+        self.assertIn("บางส่วน", self.events()[0].result)
+        self.assertEqual(self.active.call_count, 3)
+        self.assertFalse(self.feed.reviews)
+        self.click.assert_called_once()
+
+    def test_version_and_reference_scope_the_followup(self):
+        prep = dict(self.event, ref="separate", sent=self.bar+1)
+        planb.record(self.journal, planb.scoped_event(prep, "v3"))
+        self.feed.poll(lambda: False)
+        for version, ref in (("v2", "separate"), ("v3", "other")):
+            planb.record(self.journal, planb.scoped_event(dict(prep, stage="CANCEL", ref=ref), version))
+            self.feed.poll(lambda: False)
+            self.assertIn("ไม่พบ PREP", self.events()[0].result)
+        self.active.assert_not_called()
+        self.click.assert_called_once()
+
+    def test_cancel_does_not_claim_manual_order_or_empty_book(self):
+        order = self.placed()
+        order.state = mt5.ORDER_STATE_CANCELED
+        self.history.return_value = (order,)
+        for tag, expected in ((order.comment, "ยกเลิกแล้ว"), ("manual", "ยังยืนยันไม่ได้")):
+            order.comment = tag
+            planb.record(self.journal, dict(self.event, stage="CANCEL"))
+            self.feed.poll(lambda: False)
+            self.assertIn(expected, self.events()[0].result)
+        self.click.assert_called_once()
+        self.send.assert_not_called()
+
+    def test_no_prep_or_ambiguous_reference_is_never_a_fill(self):
+        planb.record(self.journal, dict(self.event, stage="FILLED"))
+        self.feed.poll(lambda: False)
+        self.assertIn("ไม่พบ PREP", self.events()[0].result)
+        self.match.side_effect = [987,988]
+        for ref in ("one", "two"):
+            planb.record(self.journal, dict(self.event, ref=ref, sent=self.bar+1))
+        self.feed.poll(lambda: False)
+        planb.record(self.journal, dict(self.event, stage="FILLED"))
+        self.feed.poll(lambda: False)
+        self.assertIn("หลาย PREP", self.events()[0].result)
+        self.active.assert_not_called()
+        self.assertEqual(self.click.call_count, 2)
 
     def test_shared_url_pine_prep_two_streams_four_deliveries_two_orders(self):
         import io

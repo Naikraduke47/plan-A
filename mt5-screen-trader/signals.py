@@ -151,6 +151,15 @@ class Journal:
             db.execute("BEGIN IMMEDIATE")
             db.execute("INSERT OR REPLACE INTO desktop_session VALUES(1,?,?,?,?,?)",
                        (session, started, now, state, json.dumps(details)))
+            if state in ("stopped", "review", "clock-paused") and db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='desktop_pending'").fetchone():
+                db.execute("""UPDATE desktop_pending SET status='skipped',note=?
+                              WHERE account_key=? AND status IN ('watching','recoverable')""",
+                           ("clock paused" if state == "clock-paused" else "worker stopped",
+                            details.get("account_key")))
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending_followups'").fetchone():
+                    db.execute("""UPDATE pending_followups SET state='unverified',checked=?
+                                  WHERE account_key=? AND state='watch'""", (now, details.get("account_key")))
             if state == "clock-paused":
                 db.execute("UPDATE signals SET status='skipped',note='clock verification interrupted session',updated=? WHERE status='queued'", (now,))
             db.execute("INSERT OR REPLACE INTO worker VALUES(1,?,?)", (worker_mode, now + 30))

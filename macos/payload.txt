@@ -64,6 +64,7 @@ mt5-screen-trader/setup_history.py
 mt5-screen-trader/session_confirmation.py
 mt5-screen-trader/setup_panel.py
 mt5-screen-trader/signals.py
+mt5-screen-trader/stop_fallback.py
 mt5-screen-trader/trade_policy.py
 mt5-screen-trader/trading_clock.py
 mt5-screen-trader/watch_entry.py

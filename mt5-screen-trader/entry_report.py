@@ -48,8 +48,9 @@ def report(path, identity, period, offset=0, *, now=None):
                 reasons[reason] += 1
             stamp = datetime.fromtimestamp(event.received, THAI).strftime("%d/%m  %H:%M:%S")
             line = "ไม่เข้าไม้ • " + reason if kind == "missed" else reason
-            rows.append("  ".join((stamp, event.label)) + "\n" +
-                        " • ".join(filter(None, (line, event.points))) + "\n")
+            rows.append("\n".join(filter(None, ("  ".join((stamp, event.label)),
+                        " • ".join(filter(None, (line, event.points))),
+                        event.prices if event.stage == "PREP" else ""))) + "\n")
     except (sqlite3.Error, OSError, ValueError, TypeError, AttributeError, OverflowError):
         return None
     total = len(events)

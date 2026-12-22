@@ -185,6 +185,21 @@ class PanelTest(TestCase):
         for value in ("1234", self.account, "secret"):
             self.assertNotIn(value, text)
 
+    def test_notice_and_copy_only_cover_current_session(self):
+        now = time.time()
+        prep = activity.Event(3, self.s.session, now, "SELL STOP", "ข้าม • ระยะไม่พอ",
+                              stage="PREP", status="skipped", points="ขาด 12 จุด", prices="Bid 3000.08")
+        chart = activity.Event(2, self.s.session, now-2, "BUY STOP", "กราฟแจ้ง FILLED", stage="FILLED")
+        s = replace(self.s, mode="running", events=(prep, chart), entry=prep)
+        self.assertIn("FILLED", panel_state.chart_notice(s))
+        self.assertIn("ขาด 12 จุด", panel_state.latest_entry(s))
+        self.assertIn("Bid 3000.08", help_text(s, self.clock, "ready"))
+        s = replace(s, session="new")
+        self.assertFalse(panel_state.chart_notice(s))
+        self.assertNotIn("3000.08", help_text(s, self.clock, "ready"))
+        self.assertEqual(activity.pending_details('{"first":["secret",2,3]}', {}), ("", ""))
+        self.assertIn("รุ่นเก่า", activity.reason_text("stop entry crossed or too close to quote"))
+
     def test_counts_unknown_and_stale_never_zero(self):
         s = replace(self.s, mode="running", details=dict(orders=None, positions=0, book_time=time.time()))
         self.assertFalse(counts(s))

@@ -114,6 +114,14 @@ class PlanBReceiverTests(unittest.TestCase):
         self.assertEqual(self.post("PlanB-Version: V2\n" + PREP)[0], "200")
         self.assertEqual(self.receipts()[0]["version"], "v2")
 
+    def test_optional_chart_price_is_for_prep_only(self):
+        from planb import parse_message
+        self.assertNotIn("tv_price", parse_message(PREP))
+        self.assertEqual(parse_message(PREP + "\nTV-Price: 3788.10")["tv_price"], "3788.10")
+        for body in (PREP+"\nTV-Price: 0", PREP+"\nTV-Price: nan", FILLED+"\nTV-Price: 3788"):
+            with self.assertRaises(ValueError):
+                parse_message(body)
+
     def test_december_9_sequence_and_replayed_fill_never_queue(self):
         for text in (PREP, FILLED, EXIT, FILLED):
             status, response = self.post(text)
@@ -140,12 +148,12 @@ class PlanBReceiverTests(unittest.TestCase):
     def test_referenced_prep_and_management_are_recorded_without_creating_market_orders(self):
         suffix = "\nRef-ID: entry-42\nSent-At: 2027-01-15T08:00:10Z"
         with patch("time.time", return_value=1800000010):
-            for event in (PREP, "CANCEL Buy Stop: XAUUSD ราคา 3789.66 ไม่ถูกเบรก → ยกเลิกออเดอร์",
+            for event in (PREP, FILLED, "CANCEL Buy Stop: XAUUSD ราคา 3789.66 ไม่ถูกเบรก → ยกเลิกออเดอร์",
                           "BREAKEVEN: XAUUSD Reached 1R Move SL to Entry: 3789.66"):
                 self.assertEqual(self.post(event + suffix)[0], "200")
             self.assertEqual(self.post(PREP + suffix.replace("08:00","07:55"))[0], "400")
         events = self.receipts()
-        self.assertEqual([e["stage"] for e in events], ["PREP","CANCEL","BREAKEVEN"])
+        self.assertEqual([e["stage"] for e in events], ["PREP","FILLED","CANCEL","BREAKEVEN"])
         self.assertTrue(all(e["ref"] == "entry-42" and e["sent"] == 1800000010 for e in events))
         self.assertEqual(self.journal.recent(), [])
 

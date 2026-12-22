@@ -240,6 +240,8 @@ class Panel(QWidget):
         self.entry_message = label()
         card.addWidget(self.entry_title)
         card.addWidget(self.entry_message)
+        self.chart_notice = label("", "color:#854616; background:#fff1d9; padding:5px; font-size:13px;")
+        card.addWidget(self.chart_notice)
         self.latest.hide()
         layout.addWidget(self.latest)
         self.report_serial = 0
@@ -314,6 +316,10 @@ class Panel(QWidget):
         self.manage = QCheckBox("อนุญาต CANCEL และ BREAKEVEN สำหรับรอบถัดไป")
         self.manage.toggled.connect(self.render)
         details.addWidget(self.manage)
+        self.fallback = QCheckBox("Virtual Stop + FILLED Recovery • เดโมรอบถัดไป")
+        self.fallback.toggled.connect(self.render)
+        details.addWidget(self.fallback)
+        details.addWidget(label("อนุญาตให้เปิด Market แทน Stop ที่วางไม่ได้เพราะราคา เฉพาะเดโมและก่อนหมดแท่ง M3"))
         self.api = label("", "color:#506978; font-size:13px;")
         details.addWidget(self.api)
         details.addWidget(label("ใช้สัญญาณยกเลิกคำสั่งหรือเลื่อนจุดตัดขาดทุนไปที่ราคาทุน เฉพาะรายการที่บอทตรวจสอบได้"))
@@ -369,6 +375,7 @@ class Panel(QWidget):
         self.quote_pending = False
         self.api_ready = None
         self.next_manage = False
+        self.next_fallback = False
         self.request_identity = ""
         self.verified_pending = None
         self.session_row = QHBoxLayout()
@@ -495,6 +502,8 @@ class Panel(QWidget):
         self.quote_pending = False
         self.api_ready = None
         self.next_manage = False
+        self.next_fallback = False
+        self.fallback.setChecked(False)
         self.manage.setChecked(False)
         self.waiting = False
         self.state = {}
@@ -627,6 +636,7 @@ class Panel(QWidget):
                     if old and old.get("identity") != result["identity"]:
                         self.check_required = True
                         self.challenge = ""
+                        self.fallback.setChecked(False)
                         self.manage.setChecked(False)
                         if self.phase == "idle":
                             self.note.clear()
@@ -700,7 +710,7 @@ class Panel(QWidget):
                 threading.Thread(target=check, daemon=True).start()
             elif action == "link":
                 if self.intent:
-                    self.send("start", identity=self.intent, manage=self.next_manage)
+                    self.send("start", identity=self.intent, manage=self.next_manage, fallback=self.next_fallback)
                 else:
                     self.test_id = result
                     self.phase = "record"
@@ -730,6 +740,8 @@ class Panel(QWidget):
         self.bind.setText("ตรวจสอบบัญชี MT5" if s.get("bound") else "ผูกเดโม")
         self.manage.setEnabled(bool(idle and not s["issue"] and self.api_ready
                                      and self.api_identity == s["identity"]))
+        self.fallback.setEnabled(bool(idle and s["identity"] and not s["issue"] and not s["real"]
+                                      and s["mode"] == "stopped"))
         self.api.setText("สิทธิ์ MT5 API พร้อมสำหรับบัญชีนี้" if self.api_ready else
                          "MT5 API ไม่อนุญาตให้จัดการอัตโนมัติ • แอปไม่ได้เปลี่ยนสิทธิ์" if self.api_ready is False
                          else "กดตรวจสอบบัญชี MT5 เพื่อดูสิทธิ์จัดการผ่าน API")
@@ -812,7 +824,9 @@ class Panel(QWidget):
         self.link_state.setText("รับสัญญาณ  ·  " + connection)
         self.link_state.show()
         management = "เปิด" if running and self.next_manage else "เปิดรอบถัดไป" if self.manage.isChecked() else "ปิด"
-        self.info.setText(f"CastleMarket-Server   ·   GOLD   ·   Hedging\n{check}\nWebhook {connection}\nCANCEL / BREAKEVEN   {management}")
+        extra = "เปิด" if s.get("fallback") else "เปิดรอบถัดไป" if self.fallback.isChecked() else "ปิด"
+        self.info.setText(f"CastleMarket-Server   ·   GOLD   ·   Hedging\n{check}\nWebhook {connection}\nCANCEL / BREAKEVEN   {management}"
+                          + (f"\nVirtual Stop + FILLED Recovery   {extra}" if not s["real"] else ""))
         issue = s.get("issue") or ""
         action = ""
         if idle and s.get("bound") and s.get("needs_verification"):
@@ -881,6 +895,8 @@ class Panel(QWidget):
         self.request_identity = self.api_identity = self.challenge = self.intent = ""
         self.api_ready = None
         self.next_manage = False
+        self.next_fallback = False
+        self.fallback.setChecked(False)
         self.manage.setChecked(False)
         self.picker.reset()
         self.state = {}
@@ -962,6 +978,9 @@ class Panel(QWidget):
         self.intent = self.state["identity"] if trade else ""
         self.next_manage = bool(trade and self.manage.isChecked() and self.manage.isEnabled()
                                 and self.api_identity == self.intent)
+        self.next_fallback = bool(trade and self.fallback.isChecked() and self.fallback.isEnabled()
+                                  and not self.state["real"])
+        self.fallback.setChecked(False)
         self.manage.setChecked(False)
         if trade and self.state["mode"] == "review" and not question(
                 self, "ตรวจ MT5", "ตรวจประวัติและรายการที่ยังไม่ทราบผลใน MT5 แล้ว ต้องการเริ่มรอบใหม่หรือไม่?"):
@@ -1023,6 +1042,9 @@ class Panel(QWidget):
     def render_latest(self, s):
         entry = s.get("entry", "") if s.get("identity") and not s.get("issue") else ""
         self.latest.setVisible(bool(entry))
+        notice = s.get("chart_notice", "") if entry else ""
+        self.chart_notice.setText(notice.replace("\n", " • "))
+        self.chart_notice.setVisible(bool(notice))
         if not entry:
             self.entry_title.clear()
             self.entry_message.clear()

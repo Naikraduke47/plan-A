@@ -33,10 +33,13 @@ def control(s, clock, starting=False, stopping=False):
     return "Start", "เริ่มทำงาน"
 
 
-def run_control(action, snapshot, *, manage=False):
+def run_control(action, snapshot, *, manage=False, fallback=False):
     if action not in ("Start", "Stop"):
         raise ValueError("invalid command")
     env = os.environ.copy()
+    env.pop("NONG_ZUUS_FALLBACK", None)
+    if action == "Start" and fallback is True and not snapshot.terminal.real:
+        env["NONG_ZUUS_FALLBACK"] = snapshot.terminal.identity
     env["NONG_ZUUS_MANAGE"] = "1" if manage and action == "Start" else "0"
     if action == "Start":
         if not snapshot.terminal.identity or not snapshot.stop_token:
@@ -110,7 +113,8 @@ def entry_result(event, proof=None):
         return {"open": "เข้าไม้แล้ว • ยังเปิดอยู่", "closed": "เข้าไม้แล้ว • ปิดแล้ว"}.get(
             proof, "เข้าไม้แล้ว • ยืนยันดีลใน MT5")
     if event.status == "placed":
-        if not proof or proof == "unverified":
+        # A follow-up can supply final ticket evidence before the next book refresh.
+        if not proof or proof == "unverified" or (proof == "waiting" and event.outcome):
             if event.outcome == "filled":
                 return "เข้าไม้แล้ว • Pending จับคู่แล้ว"
             proof = event.outcome
@@ -179,15 +183,32 @@ def latest_signal(s):
         event = s.events[0]
         if s.order and event.key == s.order.key:
             return ""
-        result = event.result
-        if (result == OBSERVATIONS["CANCEL"] and s.mode == "running" and counts(s)
-                and not s.terminal.issue and s.details["book_time"] >= event.received
-                and s.details["orders"] == 0):
-            # An empty book cannot prove why a pending order disappeared.
-            result = "แจ้งยกเลิก • ไม่มีไม้รอราคา"
-        return datetime.fromtimestamp(event.received).strftime("%H:%M:%S") + "   " + event.label + "\n" + result
+        return signal_line(s, event)
     if s.mode == "running":
         return "ยังไม่มีสัญญาณใหม่ในรอบนี้"
+    return ""
+
+
+def signal_line(s, event):
+    result = event.result
+    if (result == OBSERVATIONS["CANCEL"] and s.mode == "running" and counts(s)
+            and not s.terminal.issue and s.details["book_time"] >= event.received
+            and s.details["orders"] == 0):
+        # An empty book cannot prove why a pending order disappeared.
+        result = "แจ้งยกเลิก • ไม่มีไม้รอราคา"
+    return datetime.fromtimestamp(event.received).strftime("%H:%M:%S") + "   " + event.label + "\n" + result
+
+
+def chart_notice(s):
+    if (s.mode not in ("running", "clock-paused") or not s.terminal.identity or s.terminal.issue
+            or not s.events or s.events[0].session != s.session):
+        return ""
+    if s.events[0].stage not in ("SIGNAL", "PREP"):
+        return latest_signal(s)
+    for event in s.events[1:]:
+        if (event.session == s.session and event.stage in ("FILLED", "CANCEL", "SAME_BAR")
+                and 0 <= time.time() - event.received < 60):
+            return signal_line(s, event)
     return ""
 
 
@@ -195,8 +216,16 @@ def help_text(s, clock, tunnel):
     # Allowlisted labels only. Never copy account digits, paths, signal IDs or raw exceptions.
     mode = summary(s, clock)[0]
     kind = ("เงินจริง" if s.terminal.real else "ทดลอง") if s.terminal.identity else "ยังตรวจไม่ได้"
+    diagnostic = ""
+    if s.terminal.identity and not s.terminal.issue:
+        for event in s.events or ():
+            if s.mode in ("running", "clock-paused") and event.session != s.session:
+                continue
+            if event.stage == "PREP" and event.status == "skipped" and event.prices:
+                diagnostic = "\n" + "\n".join((event.line(), entry_result(event), event.points, event.prices))
+                break
     return (f"ช่วยตรวจ NONG ZUUS. รุ่น {VERSION} บนเครื่องนี้ตามคู่มือโปรเจกต์แบบอ่านอย่างเดียว "
             "ห้ามเปิดบอทหรือส่งออเดอร์\n"
             f"บอท {mode}\nบัญชี {kind}\nMT5 {s.terminal.issue or 'พบหน้าต่าง'}\n"
             f"ระบบรับสัญญาณ {connection(s, tunnel)}\n"
-            f"เวลา {clock[1] if clock else 'กำลังตรวจ'}")
+            f"เวลา {clock[1] if clock else 'กำลังตรวจ'}" + diagnostic)

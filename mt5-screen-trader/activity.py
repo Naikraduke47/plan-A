@@ -35,6 +35,21 @@ def reason_text(note):
         ("chart window", "ตรวจบัญชีและกราฟ GOLD ใน MT5"),
         ("readback", "ค่าที่อ่านกลับจากฟอร์ม MT5 ไม่ตรง"),
         ("pending conditions changed", "เงื่อนไข Pending เปลี่ยนก่อนส่ง"),
+        ("stop entry crossed or too close", "ราคาถึงหรือใกล้ Entry เกินไป • บันทึกรุ่นเก่า"),
+        ("stop entry crossed", "ราคาถึงหรือผ่าน Entry แล้ว"),
+        ("stop entry too close without new quote", "ระยะถึง Entry ไม่พอและไม่มีราคาใหม่"),
+        ("stop entry too close", "ระยะถึง Entry ต่ำกว่าที่โบรกเกอร์กำหนด"),
+        ("pending superseded by cancel", "ได้รับ CANCEL ก่อนวางคำสั่ง"),
+        ("pending superseded by filled", "กราฟแจ้ง FILLED ก่อนวางคำสั่ง"),
+        ("pending backlog", "มีสัญญาณค้างมากเกินไป"),
+        ("fallback existing ticket", "พบหลักฐานคำสั่งเดิม • ไม่เข้าเพิ่ม"),
+        ("fallback interrupted", "เกินเวลาตรวจราคาไม้สำรอง"),
+        ("fallback ambiguous", "จับคู่ FILLED กับ PREP เดียวไม่ได้"),
+        ("fallback exit alert", "พบสัญญาณจัดการหรือออกจากไม้แล้ว"),
+        ("fallback exit price", "ราคาแตะ SL หรือ TP แล้ว"),
+        ("fallback retraced", "ราคาถอยกลับก่อนส่ง Market"),
+        ("fallback spread", "สเปรดกว้างเกินเกณฑ์ไม้สำรอง"),
+        ("fallback beyond limit", "ราคาเลยเกณฑ์ไม้สำรอง"),
         ("protective prices", "ราคา SL/TP ไม่ตรงขั้นราคาของโบรกเกอร์"),
         ("tp on wrong side", "ตำแหน่ง TP ไม่สัมพันธ์กับราคาเข้า"),
         ("invalid broker quote", "อ่านราคา Bid/Ask จาก MT5 ไม่ได้"),
@@ -102,17 +117,91 @@ def price_details(note, side):
     return brief, detail
 
 
+def pending_details(raw, event):
+    """Only display bounded numeric prices and relative times."""
+    def price(value):
+        if not re.fullmatch(_NUMBER, str(value)):
+            raise ValueError
+        return Decimal(str(value))
+
+    def count(value):
+        if type(value) is not int or not 0 <= value <= 99999999:
+            raise ValueError
+        return value
+
+    def fmt(n):
+        return format(n.normalize(), "f")
+
+    def sample(values):
+        bid, ask, ms = values
+        return price(bid), price(ask), count(ms)
+
+    try:
+        data = json.loads(raw)
+        first_bid, first_ask, first_ms = sample(data["first"])
+        bid, ask, ms = sample(data["last"])
+        entry = price(event["entry"])
+        point = price(data["point"])
+        minimum = count(data["minimum"])
+        if point <= 0 or event["side"] not in ("BUY", "SELL"):
+            return "", ""
+        buy = event["side"] == "BUY"
+        gap = ((entry - ask) if buy else (bid - entry)) / point
+        if gap <= 0:
+            brief = "ตรง Entry" if not gap else f"ผ่าน {fmt(-gap)} จุด"
+        else:
+            brief = f"ห่าง {fmt(gap)} จุด"
+        brief += f" • ขั้นต่ำ {minimum} จุด"
+        if 0 < gap < minimum:
+            brief += f" • ขาด {fmt(minimum-gap)} จุด"
+        field = "Ask" if buy else "Bid"
+        parts = [f"Entry {fmt(entry)} • เทียบ {field} • 1 จุด = {fmt(point)}",
+                 f"MT5 ครั้งแรก +{first_ms} ms • Bid {fmt(first_bid)} / Ask {fmt(first_ask)}",
+                 f"ตรวจล่าสุด +{ms} ms • Bid {fmt(bid)} / Ask {fmt(ask)}"]
+        if "tv_price" in event:
+            tv = price(event["tv_price"])
+            diff = ((first_ask if buy else first_bid) - tv) / point
+            parts.append(f"กราฟ {fmt(tv)} • {field} ครั้งแรก ลบราคากราฟ {fmt(diff)} จุด")
+        if count(data["rechecks"]):
+            initial_bid, initial_ask, initial_ms = sample(data["initial"])
+            parts.append(f"ก่อนตรวจซ้ำ +{initial_ms} ms • Bid {fmt(initial_bid)} / Ask {fmt(initial_ask)}"
+                         f" • ตรวจซ้ำ {data['rechecks']} ครั้ง")
+        for key, action in (("click_ms", "กดส่ง"), ("skip_ms", "ข้าม")):
+            if key in data:
+                parts.append(f"รับถึง{action} {count(data[key])} ms")
+        return brief, "\n".join(parts)
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return "", ""
+
+
 OBSERVATIONS = {
     "CANCEL": "แจ้งยกเลิก • ตรวจและยกเลิกใน MT5 เอง",
     "BREAKEVEN": "แจ้งเลื่อน SL • ตรวจและแก้ใน MT5 เอง",
-    "FILLED": "แจ้งเข้าไม้จากกราฟ • ตรวจใน MT5",
+    "FILLED": "กราฟแจ้ง FILLED • ตรวจว่าจับคู่ใน MT5 แล้วหรือยัง",
     "STOP_LOSS_HIT": "กราฟถึง SL • ตรวจใน MT5",
     "TAKE_PROFIT_HIT": "กราฟถึง TP • ตรวจใน MT5",
     "SAME_BAR": "หลายเหตุการณ์ในแท่งเดียว • ตรวจใน MT5",
     "PREP": "รับสัญญาณรอราคา • ยังไม่ยืนยันการวาง",
     "SIGNAL": "บันทึกสัญญาณเท่านั้น",
 }
+FOLLOWUPS = {
+    "watch": "รอราคา MT5 ยืนยันก่อนส่ง Market",
+    "market_filled": "MT5 ยืนยันไม้ Market สำรองแล้ว",
+    "missing": "ไม่พบ PREP ที่ตรงในรอบนี้ • ตรวจ MT5",
+    "ambiguous": "ตรงหลาย PREP • ตรวจ MT5",
+    "unsent": "บอทข้าม PREP นี้ • ไม่ได้ส่งคำสั่ง",
+    "waiting": "MT5 ยังรอราคา • ห้ามส่งซ้ำ",
+    "partial": "MT5 จับคู่บางส่วน • ห้ามส่งซ้ำ",
+    "open": "MT5 จับคู่แล้ว • เปิดอยู่ตอนตรวจ",
+    "closed": "MT5 จับคู่และปิดแล้ว",
+    "canceled": "MT5 ยกเลิกแล้ว",
+    "expired": "MT5 หมดอายุแล้ว",
+    "failed": "MT5 ปฏิเสธคำสั่ง",
+    "unverified": "ยังยืนยันไม่ได้ • ตรวจ MT5 ห้ามส่งซ้ำ",
+}
 OUTCOMES = {
+    "watching": "Virtual Stop • เฝ้าราคา ยังไม่ได้ส่งคำสั่ง",
+    "recoverable": "เลย Entry • รอ FILLED ก่อนประเมิน Market",
     "owner_reviewed": "เจ้าของตรวจแล้ว • ระบบยังไม่ยืนยันผลจาก MT5",
     "protected": "เลื่อน SL แล้ว ตรวจยืนยันใน MT5 แล้ว",
     "filled": "เคยจับคู่แล้ว", "placed": "เคยวางไม้แล้ว", "canceled": "ยกเลิกแล้ว",
@@ -154,15 +243,22 @@ def read_events(path, account_key, *, orders_only=False, entry_only=False, windo
                     "(SELECT NULL id,NULL event_json)")
         pending = ("desktop_pending" if "desktop_pending" in tables else
                    "(SELECT NULL receipt,NULL account_key,NULL status,NULL note)")
+        diagnostics = ("pending_diagnostics" if "pending_diagnostics" in tables else
+                       "(SELECT NULL receipt,NULL account_key,NULL data)")
+        followups = ("pending_followups" if "pending_followups" in tables else
+                     "(SELECT NULL receipt,NULL account_key,NULL state,NULL checked)")
         management = ("management" if "management" in tables else
                       "(SELECT NULL receipt,NULL account_key,NULL status,NULL note)")
         outcomes = ("entry_outcomes" if "entry_outcomes" in tables else
                     "(SELECT NULL event_id,NULL account_key,NULL outcome)")
-        query = f"""SELECT e.id,e.session,e.received,coalesce(s.payload,r.event_json),
-                   coalesce(s.status,p.status,m.status),coalesce(s.note,p.note,m.note,''),o.outcome
+        query = f"""SELECT e.id,e.session,e.received,coalesce(r.event_json,s.payload),
+                   coalesce(s.status,p.status,m.status),coalesce(s.note,p.note,m.note,''),o.outcome,d.data,
+                   f.state,f.checked,p.note
                    FROM desktop_events e LEFT JOIN signals s ON s.id=e.signal_id
                    LEFT JOIN {receipts} r ON r.id=e.receipt
                    LEFT JOIN {pending} p ON p.receipt=r.id AND p.account_key=e.account_key
+                   LEFT JOIN {diagnostics} d ON d.receipt=p.receipt AND d.account_key=p.account_key
+                   LEFT JOIN {followups} f ON f.receipt=r.id AND f.account_key=e.account_key
                    LEFT JOIN {management} m ON m.receipt=r.id AND m.account_key=e.account_key
                    LEFT JOIN {outcomes} o ON o.event_id=e.id AND o.account_key=e.account_key
                    WHERE e.account_key=?"""
@@ -189,15 +285,20 @@ def read_events(path, account_key, *, orders_only=False, entry_only=False, windo
             query += " ORDER BY e.id DESC LIMIT 25"
         rows = db.execute(query, params).fetchall()
     events = []
-    for key, session, received, payload, status, note, outcome in rows:
+    for key, session, received, payload, status, note, outcome, diagnostics, followup, checked, method in rows:
         data = json.loads(payload or "{}")
         stage = data.get("stage", "SIGNAL")
         side = data.get("side")
         label = side if side in ("BUY", "SELL") else "สัญญาณ"
         if stage == "PREP":
-            label += " STOP"
+            label += {"virtual": " Market • Virtual Stop", "recovery": " Market • FILLED Recovery"}.get(method, " STOP")
         if stage in ("CANCEL", "BREAKEVEN"):
             label = stage
+        if stage in ("CANCEL", "FILLED", "SAME_BAR"):
+            item = data["events"][0] if stage == "SAME_BAR" and data.get("events") else data
+            level = str(item.get("planned_entry", item.get("entry", "")))
+            if item.get("side") in ("BUY", "SELL") and re.fullmatch(_NUMBER, level):
+                label = f"{item['side']} STOP • Entry {level}"
         version = data.get("version")
         market = re.match(r"market@(v[23])@", str(data.get("signal_id", "")))
         if market:
@@ -217,7 +318,21 @@ def read_events(path, account_key, *, orders_only=False, entry_only=False, windo
         elif stage == "SIGNAL" and status is None:
             result = ("บันทึกเท่านั้น • ตรวจ Signal-ID และ Sent-At" if version else
                       "บันทึกเท่านั้น • ตรวจชื่อรุ่นหรือใช้ Webhook แยกรุ่น")
+        if followup in FOLLOWUPS and stage in ("FILLED", "CANCEL", "SAME_BAR"):
+            stamp = datetime.fromtimestamp(checked).strftime("%H:%M:%S")
+            kind = "CANCEL" if stage == "CANCEL" else "FILLED"
+            result = f"กราฟแจ้ง {kind} • ตรวจ {stamp} • " + FOLLOWUPS[followup]
+            if stage == "SAME_BAR":
+                result += " • กราฟแจ้งออกในแท่งเดียวกัน"
+            if stage == "CANCEL" and followup in ("waiting", "partial"):
+                result += " • ตรวจคำสั่งค้างใน MT5"
+            if status in ("skipped", "uncertain", "submitting", "owner_reviewed"):
+                result += " • การยกเลิก " + (reason_text(note) if status == "skipped" else OUTCOMES[status])
         points, prices = ("", "")
+        if stage == "PREP" and diagnostics:
+            points, prices = pending_details(diagnostics, data)
+        if stage == "PREP" and method in ("virtual", "recovery"):
+            points, prices = price_details(note, side)
         if stage == "SIGNAL" and status in ("filled","skipped","submitting","uncertain"):
             points, prices = price_details(note, side)
             if status == "filled" and not data.get("entry"):
@@ -240,8 +355,9 @@ def reconcile(api, event, positions, pending):
         return "unverified"
     position = event.position
     if not position:
-        if any(o.ticket == event.ticket and o.symbol == "GOLD" for o in pending):
-            return "waiting"
+        for order in pending:
+            if order.ticket == event.ticket and order.symbol == "GOLD":
+                return "partial" if order.state == api.ORDER_STATE_PARTIAL else "waiting"
         orders = api.history_orders_get(ticket=event.ticket)
         if not orders or len(orders) != 1:
             return "unverified"
@@ -274,6 +390,10 @@ def remember_pending(path, account, event, state):
     """Persist only final entry evidence already matched to an MT5 ticket by reconcile."""
     if event.status != "placed" or not event.ticket or event.outcome:
         return
+    remember_outcome(path, account, event.key, state)
+
+
+def remember_outcome(path, account, event_key, state):
     outcome = "filled" if state in ("open", "closed") else state
     if outcome not in ("filled", "expired", "canceled", "failed"):
         return
@@ -282,7 +402,7 @@ def remember_pending(path, account, event, state):
         with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=rw", uri=True, timeout=0)) as db, db:
             db.execute("""CREATE TABLE IF NOT EXISTS entry_outcomes (
                     event_id INTEGER PRIMARY KEY, account_key TEXT NOT NULL, outcome TEXT NOT NULL)""")
-            db.execute("INSERT OR IGNORE INTO entry_outcomes VALUES(?,?,?)", (event.key, account, outcome))
+            db.execute("INSERT OR IGNORE INTO entry_outcomes VALUES(?,?,?)", (event_key, account, outcome))
     except (OSError, sqlite3.Error):
         pass
 

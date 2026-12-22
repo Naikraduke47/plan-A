@@ -207,9 +207,12 @@ class PanelTest(unittest.TestCase):
         p.api_identity, p.api_ready = "key", True
         p.render()
         p.manage.setChecked(True)
+        p.fallback.setChecked(True)
         with patch("panel.tunnel.launch"), patch("panel.subprocess.Popen"):
             p.start.click()
         self.assertTrue(p.next_manage)
+        self.assertTrue(p.next_fallback)
+        self.assertFalse(p.fallback.isChecked())
         self.assertFalse(p.manage.isChecked())
         self.assertFalse(p.manage.isEnabled())
 
@@ -463,6 +466,16 @@ class PanelTest(unittest.TestCase):
         self.assertIn("14",p.proof.text())
         p.close_demo.click()
         p.send.assert_called_once_with("close_demo",key="round",identity="key")
+
+    def test_chart_followup_is_separate_from_entry_and_clears_on_account_change(self):
+        p = self.p
+        p.render_latest(dict(identity="key", entry="SELL STOP\nไม่เข้าไม้", chart_notice="กราฟแจ้ง FILLED"))
+        self.assertIn("FILLED", p.chart_notice.text())
+        self.assertFalse(p.chart_notice.isHidden())
+        self.assertIn("ไม่เข้าไม้", p.entry_message.text())
+        p.render_latest(dict(identity="", issue="changed"))
+        self.assertTrue(p.chart_notice.isHidden())
+        self.assertFalse(p.chart_notice.text())
 
     def test_results_separate_history_system_and_entry(self):
         p = self.p
