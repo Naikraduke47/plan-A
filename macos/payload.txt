@@ -17,6 +17,7 @@ macos/payload.txt
 macos/requirements.txt
 macos/readiness.py
 macos/runtime.py
+macos/session_review.py
 macos/setup.py
 macos/setup_guide.py
 macos/timed_demo.py

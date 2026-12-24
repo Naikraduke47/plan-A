@@ -26,6 +26,10 @@ LABELS = {"stopped": "หยุดอยู่", "starting": "กำลังเ
           "confirming": "รอยืนยันบัญชีจริง", "clock-paused": "พักเพื่อตรวจเวลา", "review": "ตรวจประวัติ MT5"}
 
 
+def review_required(state):
+    return bool(state.get("mode") == "review" or state.get("management_review") or state.get("session_review"))
+
+
 def question(parent, title, body):
     return QMessageBox.question(parent, title, body, QMessageBox.Yes | QMessageBox.No,
                                 QMessageBox.No) == QMessageBox.Yes
@@ -174,7 +178,7 @@ class Panel(QWidget):
             QPushButton:hover, QPushButton:focus { background:#ecf7f4; border-color:#238475; color:#086658; }
             QPushButton:pressed { background:#d3efea; }
             QPushButton:disabled { color:#7d8d96; background:#e9eef1; border-color:#e9eef1; }
-            QPushButton#start:enabled, QPushButton#bind:enabled, QPushButton#record:enabled,
+            QPushButton#start:enabled, QPushButton#review:enabled, QPushButton#bind:enabled, QPushButton#record:enabled,
             QPushButton#check:enabled, QPushButton#resolve:enabled { background:#086d60; color:white; border-color:#086d60; font-weight:600; }
             QPushButton#stop:enabled, QPushButton#end_test:enabled { background:#aa382e; color:white; }
             QPushButton#link, QPushButton#guide, QPushButton#history, QPushButton#inspect_button {
@@ -385,13 +389,14 @@ class Panel(QWidget):
                 ("history","ประวัติ / สรุป",self.show_history),
                 ("guide","คู่มือ",lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(ROOT / "macos/README.md")))),
                 ("start","เริ่มทำงาน",lambda:self.begin_session(True)),
+                ("review","ตรวจรอบก่อน",self.review_previous),
                 ("stop","หยุดทำงาน",self.request_stop)):
             btn = QPushButton(caption)
             btn.setObjectName(name)
             btn.clicked.connect(callback)
             if name == "start":
                 self.session_row.addStretch()
-            if name in ("start","stop"):
+            if name in ("start","review","stop"):
                 btn.setMinimumSize(139,39)
             self.session_row.addWidget(btn)
             setattr(self,name,btn)
@@ -449,7 +454,7 @@ class Panel(QWidget):
     def safe_update(self):
         s = self.state
         return (self.phase == "idle" and s.get("health") == "offline" and s.get("mode") == "stopped"
-                and not s.get("management_review"))
+                and not review_required(s))
 
     def download_update(self):
         if not self.available_release or self.updating or not self.safe_update():
@@ -620,6 +625,11 @@ class Panel(QWidget):
                     continue
                 old = self.state
                 self.state = result
+                if self.phase == "refreshing_review":
+                    self.phase = "idle"
+                if self.phase in ("linking", "record") and review_required(result):
+                    self.problem("หยุดรับสัญญาณเพื่อตรวจรอบก่อนใน MT5")
+                    continue
                 if self.phase == "demo":
                     self.wizard.finish(result.get("demo") or {})
                 if self.phase == "record" and self.test_id != result.get("test_id"):
@@ -696,7 +706,13 @@ class Panel(QWidget):
                 self.api_ready = result
                 self.note.setText("ตรวจบัญชีแล้ว")
                 self.tick()
-            elif action in ("preview", "bind", "review_management"):
+            elif action in ("review_management", "review_session"):
+                # The reply only acknowledges the review. Wait for a new snapshot
+                # before offering any action, including another outstanding review.
+                self.phase = "refreshing_review"
+                self.note.setText(result)
+                self.tick()
+            elif action in ("preview", "bind"):
                 self.phase = "idle"
                 self.note.setText("ผูกบัญชีเดโมแล้ว" if action == "bind" else result)
                 self.tick()
@@ -709,6 +725,9 @@ class Panel(QWidget):
                         self.verified.emit(agent, "", str(exc))
                 threading.Thread(target=check, daemon=True).start()
             elif action == "link":
+                if self.phase != "linking" or review_required(self.state):
+                    self.problem("ตรวจสถานะบอทและรอบก่อนใน MT5")
+                    continue
                 if self.intent:
                     self.send("start", identity=self.intent, manage=self.next_manage, fallback=self.next_fallback)
                 else:
@@ -723,10 +742,54 @@ class Panel(QWidget):
                 self.note.setText(f"คัดลอก URL สำหรับ {target} แล้ว • วางในช่อง Webhook ของ TradingView เท่านั้น")
             self.render()
 
+    def safe_idle(self):
+        s = self.state
+        return bool(self.phase == "idle" and s.get("mode") in ("stopped", "review")
+                    and s.get("stop_set") and s.get("health") == "offline"
+                    and not s.get("active") and not s.get("challenge"))
+
+    def review_request(self):
+        s = self.state
+        if (not self.safe_idle() or not s.get("bound") or not s.get("identity") or s.get("issue")
+                or s.get("needs_verification") or self.check_required):
+            return None
+        if s.get("management_review"):
+            return "review_management", dict(identity=s["identity"], review=dict(s["management_review"]))
+        previous = s.get("session_review") or {}
+        if s["mode"] == "review" and previous.get("token") and not previous.get("blocked"):
+            return "review_session", dict(identity=s["identity"], token=previous["token"], confirmed=True)
+
+    def review_previous(self):
+        request = self.review_request()
+        if not request:
+            return
+        action, args = request
+        mode = self.state["mode"]
+        if action == "review_management":
+            title, reason = "ตรวจผลจัดการไม้", args["review"]["label"]
+        else:
+            title, reason = "ตรวจรอบก่อน", self.state["session_review"]["reason"]
+        if not question(self, title, f"{self.state['account']}\n{reason}\n\n"
+                        "ตรวจรายการใน Trade และ History ของบัญชีเดิมใน MT5 แล้วใช่ไหม?\n"
+                        "ยืนยันเพื่อบันทึกผลตรวจ บอทยังหยุดอยู่และจะไม่ส่งคำสั่ง"):
+            return
+        if mode != self.state.get("mode") or request != self.review_request():
+            self.note.setText("บัญชีหรือรอบเปลี่ยนไป กรุณาตรวจ MT5 อีกครั้ง")
+            return
+        self.phase = "reviewing"
+        self.note.clear()
+        self.render()
+        self.send(action, **args)
+
     def render(self):
         s = self.state
         idle = self.phase == "idle" and bool(s) and s.get("health") == "offline"
         running = self.phase in ("arming", "trading")
+        review = review_required(s)
+        ready = self.safe_idle() and not review
+        if review:
+            self.manage.setChecked(False)
+            self.fallback.setChecked(False)
         self.picker.controls()
         self.mt5.setEnabled(idle)
         self.guide.setEnabled(True)
@@ -735,13 +798,12 @@ class Panel(QWidget):
                                     or (s.get("issue") and self.history_dialog.identity)):
             self.history_dialog.reject()
         self.render_latest(s if self.phase not in ("switching","error","arming","linking") else {})
-        self.token.setEnabled(idle)
-        self.bind.setEnabled(bool(idle))
+        self.token.setEnabled(ready)
+        self.bind.setEnabled(bool(self.safe_idle() and (s.get("bound") or not review)))
         self.bind.setText("ตรวจสอบบัญชี MT5" if s.get("bound") else "ผูกเดโม")
-        self.manage.setEnabled(bool(idle and not s["issue"] and self.api_ready
+        self.manage.setEnabled(bool(ready and not s["issue"] and self.api_ready
                                      and self.api_identity == s["identity"]))
-        self.fallback.setEnabled(bool(idle and s["identity"] and not s["issue"] and not s["real"]
-                                      and s["mode"] == "stopped"))
+        self.fallback.setEnabled(bool(ready and s["identity"] and not s["issue"] and not s["real"]))
         self.api.setText("สิทธิ์ MT5 API พร้อมสำหรับบัญชีนี้" if self.api_ready else
                          "MT5 API ไม่อนุญาตให้จัดการอัตโนมัติ • แอปไม่ได้เปลี่ยนสิทธิ์" if self.api_ready is False
                          else "กดตรวจสอบบัญชี MT5 เพื่อดูสิทธิ์จัดการผ่าน API")
@@ -749,12 +811,14 @@ class Panel(QWidget):
         self.check.setEnabled(not self.updating)
         self.download.setEnabled(bool(self.safe_update() and not self.updating and self.available_release))
         self.releases.setEnabled(True)
-        recording = self.phase == "record" and bool(self.test_id)
+        recording = self.phase == "record" and bool(self.test_id) and not review
         retrying = bool(s.get("retrying"))
         self.message.setEnabled(recording and not retrying and not self.quote_pending and bool(s.get("connected")))
         self.probe.setEnabled(recording and not retrying)
         self.end_test.setEnabled(self.phase == "record")
-        if recording and retrying:
+        if review:
+            self.proof.setText("ตรวจรอบก่อนใน MT5 ให้เรียบร้อยก่อนรับสัญญาณ")
+        elif recording and retrying:
             self.proof.setText("กำลังตรวจ HTTPS อีกครั้ง • รอเชื่อมต่อก่อนส่ง ห้ามส่ง Alert ซ้ำ")
         elif recording:
             stamp = s.get("test") if s.get("connected") and self.test_id == s.get("test_id") else ""
@@ -767,32 +831,44 @@ class Panel(QWidget):
                                if tested and s["progress"].get("cli") else
                                "ผ่าน TEST แล้ว • กดเริ่มทำงานได้โดยไม่ต้องทดสอบซ้ำ" if tested
                                else "กดรับเพื่อบันทึก แล้วคัดลอก URL และข้อความแยกกัน • ไม่ส่งออเดอร์")
-        self.preview.setEnabled(bool(idle and not s["issue"] and not s["real"] and
-                                     not s.get("management_review") and s.get("mode") == "stopped"))
-        self.record.setEnabled(bool(idle and s.get("identity") and not s.get("issue") and not self.check_required
-                                    and s.get("mode") == "stopped" and s.get("stop_set") and not s.get("management_review")))
+        self.preview.setEnabled(bool(ready and not s["issue"] and not s["real"]))
+        self.record.setEnabled(bool(ready and s.get("identity") and not s.get("issue") and not self.check_required))
         self.stream_hint.setVisible(recording)
         self.streams.setVisible(recording)
         if not recording:
             self.streams.setChecked(False)
         for button in (self.copy, self.copy_v2, self.copy_v3):
-            button.setEnabled(self.phase == "record" and not retrying)
-        review = s.get("management_review")
+            button.setEnabled(recording and not retrying)
         pending = next_step(s.get("progress", {}), s.get("real"), s.get("configured"))
-        self.start.setText("ตรวจผลจัดการไม้" if review else "เริ่มทำงาน")
-        self.start.setEnabled(bool(idle and not s["issue"] and s["identity"] and
-                                   (review or (not pending and not self.check_required and s.get("mode") == "stopped" and s.get("stop_set")
-                                    and s["configured"] and s["clock"] and s["clock"][0] == 1))))
+        self.review.setText("ตรวจผลจัดการไม้" if s.get("management_review") else "ตรวจรอบก่อน")
+        self.review.setEnabled(bool(self.review_request()))
+        self.start.setEnabled(bool(ready and not s["issue"] and s["identity"] and not pending
+                                   and not self.check_required and s["configured"] and s["clock"] and s["clock"][0] == 1))
         self.stop.setEnabled(self.phase in ("linking", "record", "arming", "trading") or (self.phase=="diagnosing" and self.agent is not None))
         self.wizard.render()
+        if review:
+            self.wizard.intro.setText("ตรวจรายการใน MT5")
+            self.wizard.summary.setText("1. ตรวจว่า MT5 แสดงบัญชีที่ใช้ในรอบก่อน\n"
+                                        "2. ดูสถานะที่เปิดอยู่และคำสั่งรอในแท็บ Trade\n"
+                                        "3. เทียบผลคำสั่งกับแท็บ History หากยังไม่แน่ใจ ห้ามส่งซ้ำ\n\n"
+                                        f"เมื่อตรวจครบแล้ว กด “{self.review.text()}” ด้านล่าง บอทจะยังหยุดอยู่")
+            for widget in (*self.wizard.rows, self.wizard.saved, self.wizard.more, self.wizard.skip, self.wizard.caption):
+                widget.hide()
+            for button, _ in self.wizard.history:
+                button.setEnabled(False)
+            self.wizard.skip.setEnabled(False)
+            self.demo_start.setEnabled(False)
         headings = {"diagnosing":"กำลังตรวจระบบ…", "demo":"ทดสอบเดโมหนึ่งไม้","switching":"กำลังสลับบัญชีใน MT5…", "linking":"กำลังตรวจ HTTPS…", "record":"บันทึกอย่างเดียว", "arming":"ตรวจบัญชีก่อนเริ่ม",
+                    "reviewing":"กำลังบันทึกผลตรวจ…", "refreshing_review":"กำลังตรวจสถานะล่าสุด…",
                     "binding":"กำลังตรวจบัญชี MT5…" if s.get("bound") else "กำลังผูกบัญชีเดโม…", "preview":"กำลังซ้อม ไม่ส่งคำสั่ง", "stopping":"กำลังหยุด…",
                     "error":"ตรวจการเชื่อมต่อไม่ได้"}
         self.head.setText(headings.get(self.phase, LABELS.get(s.get("mode"), "กำลังตรวจเครื่อง…")))
         self.stop.setVisible(self.stop.isEnabled() or self.phase in ("stopping","trading","arming","record","linking"))
-        self.start.setVisible(self.stop.isHidden())
+        self.start.setVisible(self.stop.isHidden() and not review)
+        self.review.setVisible(self.stop.isHidden() and review)
         self.download.setVisible(bool(self.available_release))
-        self.practice.setVisible(bool(s.get("identity") and not s.get("real")))
+        self.practice.setEnabled(not review)
+        self.practice.setVisible(bool(s.get("identity") and not s.get("real") and not review))
         self.options.setText(("−  " if self.options.isChecked() else "＋  ") +
                              ("จัดการออเดอร์อัตโนมัติรอบถัดไป" if self.manage.isChecked() else "ตั้งค่าการจัดการออเดอร์"))
         demo = self.phase == "demo"
@@ -829,18 +905,32 @@ class Panel(QWidget):
                           + (f"\nVirtual Stop + FILLED Recovery   {extra}" if not s["real"] else ""))
         issue = s.get("issue") or ""
         action = ""
-        if idle and s.get("bound") and s.get("needs_verification"):
+        previous = s.get("session_review") or {}
+        if review and self.phase == "idle" and not self.safe_idle():
+            issue = "ยังยืนยันการหยุดไม่ได้ กรุณาตรวจสถานะบอทและปิดตัวรับสัญญาณ"
+        elif idle and review and s.get("bound") and s.get("needs_verification"):
+            issue, action = "มีรอบก่อนที่ต้องตรวจ กรุณายืนยันประเภทบัญชีเดิมใน MT5", "ตรวจสอบบัญชี MT5"
+        elif idle and s.get("bound") and s.get("needs_verification"):
             issue, action = "พบ MT5 แล้ว กรุณายืนยันประเภทบัญชีก่อนใช้งาน", "ตรวจสอบบัญชี MT5"
         elif idle and issue.startswith("เปิด MT5 ตัวที่ใช้ติดตั้ง"):
             issue, action = "เปิด MT5 แล้วเข้าสู่ระบบด้วยบัญชีของคุณ", "เปิด MT5"
+        elif idle and review and not issue:
+            if self.check_required and s["identity"]:
+                issue, action = "ยืนยันบัญชีเดิมใน MT5 เพื่อตรวจรอบก่อน", "ตรวจสอบบัญชี MT5"
+            elif s.get("management_review"):
+                issue = "ตรวจผลจัดการไม้ใน Trade และ History ของบัญชีเดิม"
+            elif previous.get("blocked"):
+                issue = previous["blocked"]
+            elif self.review.isEnabled():
+                issue = previous.get("reason") or "ตรวจ Trade และ History ของรอบก่อนใน MT5"
+            else:
+                issue = "ยังตรวจรอบก่อนไม่ได้ กรุณาตรวจบัญชีเดิมใน MT5"
         elif idle and not s["bound"]:
             issue = issue or "เลือกบัญชีทดลองเพื่อตั้งค่าครั้งแรก"
             action = "ไปที่บัญชี MT5"
         elif idle and not issue:
             if self.check_required and s["identity"]:
                 issue, action = "บัญชีเปลี่ยน กรุณาตรวจสอบก่อนเริ่ม", "ตรวจสอบบัญชี MT5"
-            elif review:
-                issue = "ตรวจผลรายการค้างใน MT5 ก่อนเริ่มใหม่"
             elif not s.get("clock") or s["clock"][0] != 1:
                 issue, action = check, "ตรวจระบบ"
             elif pending:
@@ -852,7 +942,7 @@ class Panel(QWidget):
         self.resolve.setVisible(bool(action))
         self.alert.setVisible(bool(issue))
         self.note.setVisible(bool(self.note.text() and self.note.text() not in (issue,s.get("issue"),s.get("system_issue"))))
-        extra = s.get("system_issue")
+        extra = previous.get("reason") or s.get("system_issue")
         if extra in (issue, s.get("issue"), check):
             extra = ""
         # The desktop snapshot can predate the guided demo. Do not show stale zeroes during a trade.
@@ -908,6 +998,8 @@ class Panel(QWidget):
         self.send("switch_account", token=row["token"], confirmed=True)
 
     def bind_demo(self):
+        if not self.safe_idle() or (review_required(self.state) and not self.state.get("bound")):
+            return
         if self.state.get("bound") and self.state.get("needs_verification"):
             self.manage.setChecked(False)
             self.api_ready = None
@@ -937,7 +1029,7 @@ class Panel(QWidget):
             self.send("bind")
 
     def rehearse(self, kind="all"):
-        if not self.preview.isEnabled():
+        if not self.preview.isEnabled() or not self.safe_idle() or review_required(self.state):
             return
         self.phase = "preview"
         self.note.setText("อย่าเปลี่ยนหน้าต่างหรือแก้ค่าในฟอร์มระหว่างซ้อม")
@@ -955,19 +1047,9 @@ class Panel(QWidget):
                 self.note.setText("บันทึกไม่ได้ ตรวจ Authtoken และสิทธิ์ Keychain")
 
     def begin_session(self, trade):
-        if self.phase != "idle" or self.state.get("health") != "offline":
+        if not self.safe_idle() or review_required(self.state):
             return
         if trade and not self.start.isEnabled():
-            return
-        review = self.state.get("management_review")
-        if trade and review:
-            identity = self.state["identity"]
-            if question(self, "ตรวจผลจัดการไม้", self.state["account"] + "\n" + review["label"] +
-                        "\nตรวจ Trade และ History แล้วใช่ไหม? ยืนยันเพื่อบันทึกเท่านั้น บอทยังหยุดอยู่"):
-                if self.phase == "idle" and self.state.get("identity") == identity and self.state.get("management_review") == review:
-                    self.phase = "reviewing"
-                    self.render()
-                    self.send("review_management", identity=identity, review=review)
             return
         if trade and next_step(self.state.get("progress", {}), self.state["real"], self.state["configured"]):
             self.render()
@@ -982,9 +1064,6 @@ class Panel(QWidget):
                                   and not self.state["real"])
         self.fallback.setChecked(False)
         self.manage.setChecked(False)
-        if trade and self.state["mode"] == "review" and not question(
-                self, "ตรวจ MT5", "ตรวจประวัติและรายการที่ยังไม่ทราบผลใน MT5 แล้ว ต้องการเริ่มรอบใหม่หรือไม่?"):
-            return
         if trade and not packages_ok():
             self.note.setText("ตรวจส่วนประกอบ Mac ไม่ผ่าน • กดตรวจระบบเพื่อดูรายละเอียด")
             self.render()
@@ -1010,7 +1089,7 @@ class Panel(QWidget):
             self.problem(error)
             return
         self.address = url
-        if self.link_identity != self.state.get("identity") or self.state.get("issue"):
+        if review_required(self.state) or self.link_identity != self.state.get("identity") or self.state.get("issue"):
             self.problem("บัญชีเปลี่ยน กรุณาตรวจสอบใหม่")
             return
         self.send("link", public=url, save=not self.intent, identity=self.link_identity)
@@ -1084,7 +1163,7 @@ class Panel(QWidget):
 
     def problem(self, message):
         self.note.setText(message)
-        if self.phase in ("preview", "binding", "reviewing", "idle"):
+        if self.phase in ("preview", "binding", "reviewing", "refreshing_review", "idle"):
             self.phase = "idle"
             self.render()
         else:

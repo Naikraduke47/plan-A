@@ -130,23 +130,48 @@ def confirm_first_demo(target, handle):
 
 
 def verify_active(state):
-    path = configured_target(state).terminal
-    with worker_lock(state):
-        handle, pid = window(path)
+    """Confirm the open account without clearing a previous session's review."""
+    global _proof
+
+    def snapshot():
         s = inspect_state(state)
-        if (not handle or s.mode != "stopped" or not s.stop_set or s.health != "offline"
-                or s.terminal.issue != VERIFY or not title_key(win32gui.GetWindowText(handle))):
-            raise AccountError(STALE)
+        if s.mode not in ("stopped", "review") or not s.stop_set:
+            raise AccountError("รอให้บอทหยุดก่อนตรวจสอบบัญชี MT5")
+        if s.health != "offline":
+            raise AccountError("ปิดตัวรับสัญญาณก่อนตรวจสอบบัญชี MT5")
+        return s
+
+    with worker_lock(state):
+        profile = configured_target(state)
+        path = profile.terminal
+        before = snapshot()
+        handle, pid = window(path)
+        if not handle:
+            raise AccountError("เปิด MT5 ตัวที่ใช้ติดตั้ง แล้วเข้าสู่ระบบ")
+        if before.terminal.issue != VERIFY:
+            raise AccountError(before.terminal.issue or "สถานะบัญชีเปลี่ยน กรุณาตรวจบัญชี MT5 อีกครั้ง")
+        key = title_key(win32gui.GetWindowText(handle))
+        if not key:
+            raise AccountError("ตรวจบัญชีและเซิร์ฟเวอร์ใน MT5 แล้วลองอีกครั้ง")
         try:
             if not mt5.initialize(path=str(path), timeout=8000):
                 raise AccountError("เชื่อมต่อ MT5 ไม่ได้ กรุณาตรวจการเข้าสู่ระบบ")
             target, _ = api_identity(path)
             if not target or not attest(target, handle, pid):
                 raise AccountError("ข้อมูลบัญชีหรือสิทธิ์ไม่ตรงกับ MT5 กรุณาตรวจอีกครั้ง")
-            screen = mt5_status(target)
-            if screen.identity != target.identity or screen.issue:
-                raise AccountError(screen.issue or STALE)
+            after = snapshot()
+            if (before.mode, before.session, before.stop_token) != (after.mode, after.session, after.stop_token):
+                raise AccountError("สถานะบอทเปลี่ยน กรุณาตรวจสถานะหยุดอีกครั้ง")
+            if (configured_target(state) != profile or window(path) != (handle, pid)
+                    or title_key(win32gui.GetWindowText(handle)) != key or after.terminal.identity != target.identity):
+                raise AccountError("บัญชีหรือหน้าต่าง MT5 เปลี่ยน กรุณาตรวจบัญชีอีกครั้ง")
+            if after.terminal.issue:
+                raise AccountError(after.terminal.issue)
             return target.identity
+        except Exception:
+            # attest publishes a proof for inspect_state. Discard it if any recheck fails.
+            _proof = None
+            raise
         finally:
             mt5.shutdown()
 

@@ -18,6 +18,7 @@ from timed_demo import TimedDemo
 import first_run
 import mt5_worker
 import panel_state
+import session_review
 import entry_report
 import receiver
 from planb import VERSION_PATHS
@@ -249,6 +250,7 @@ class Bridge:
         return dict(mode=mode, connected=bool(self.serving and self.address and self.tunnel == "ready"
                     and s.health in ("record-only", "demo", "live")), needs_verification=s.terminal.issue == VERIFY, stop_set=s.stop_set, stale_list=stale, active=active, account=s.terminal.account, issue=s.terminal.issue,
                     management_review=s.details.get("management_review"),
+                    session_review=session_review.describe(STATE, s),
                     fallback=bool(active and s.details.get("fallback")),
                     real=s.terminal.real, identity=s.terminal.identity, health=s.health,
                     bound=s.rows["บัญชีที่ตั้งไว้"][0] == 1, configured=s.configured, clock=self.clock,
@@ -266,9 +268,14 @@ class Bridge:
 
     def receive(self):
         from waitress import create_server
-        if self.serving or self.worker:
-            raise ValueError("receiver busy")
+        if self.serving or self.worker or self.challenge or self.check_required:
+            raise ValueError("ตรวจบัญชีและสถานะหยุดก่อนเปิดตัวรับ")
         with mt5_worker.worker_lock(STATE):
+            # Journal.restart may retire an expired worker. Do not bypass its review.
+            s = bot_status.inspect_state(STATE)
+            if (s.mode != "stopped" or not s.stop_set or s.health != "offline"
+                    or s.details.get("management_review") or s.terminal.issue or not s.terminal.identity):
+                raise ValueError("ตรวจบัญชีและผลรอบก่อนให้เรียบร้อยก่อนเปิดตัวรับ")
             self.picker.clear()
             server = create_server(receiver.application(STATE, allow_received_market=True), map=self.channels, **receiver.server_options())
             self.server = server
@@ -404,6 +411,10 @@ class Bridge:
         if action == "review_management" and not self.serving and not self.worker:
             from order_management import acknowledge_review
             return acknowledge_review(STATE, msg["identity"], msg["review"])
+        if action == "review_session":
+            if self.serving or self.worker or self.challenge or self.check_required or msg.get("confirmed") is not True:
+                raise ValueError("หยุดบอท ปิดตัวรับ และยืนยันการตรวจรอบก่อนในบัญชีเดิม")
+            return session_review.acknowledge(STATE, msg.get("identity"), msg.get("token"))
         if action == "bind" and not self.serving:
             from first_run_ui import terminal_windows
             with mt5_worker.worker_lock(STATE):

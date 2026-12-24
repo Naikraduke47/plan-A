@@ -96,8 +96,7 @@ class Accounts(TestCase):
         self.enterContext(patch.object(ac, "_proof", None))
         self.enterContext(patch("first_run_ui.terminal_windows", return_value={self.path:11}))
         self.enterContext(patch.object(ac.win32process, "GetWindowThreadProcessId", return_value=(1,13)))
-        self.status.side_effect = lambda _: Snapshot("stopped", TerminalStatus(ac.VERIFY), {}, stop_set=True)
-        self.screen.side_effect = bot_status.mt5_status
+        self.status.side_effect = lambda _: Snapshot("stopped", bot_status.mt5_status(self.a), {}, stop_set=True)
         for caption, kind in [(" - Hedge", "real"), (": บัญชีจริง - เฮดจ์", "real"),
                               (": บัญชีทดลอง - Hedge", "demo")]:
             target = replace(self.b, account_type=kind)
@@ -120,6 +119,96 @@ class Accounts(TestCase):
                 self.assertFalse(ac.verified_title(self.path, 11, title))
         self.login.assert_not_called()
         self.assertEqual(self.saved.read_text(), self.original)
+
+    def test_verify_in_review_checks_only_the_current_account(self):
+        import bot_status
+        self.enterContext(patch.dict(os.environ, NONG_ZUUS_MAC="1"))
+        self.enterContext(patch.object(ac, "_proof", None))
+        self.enterContext(patch("first_run_ui.terminal_windows", return_value={self.path:11}))
+        self.enterContext(patch.object(ac.win32process, "GetWindowThreadProcessId", return_value=(1,13)))
+        self.active = self.b
+        title = f"{self.active.login} - {SERVER} - Hedge - Example - [GOLD,M3]"
+        review = Snapshot("review", TerminalStatus(ac.VERIFY), {}, stop_set=True, session="prior",
+                          details={"management_review": {"receipt": 1}})
+        self.status.side_effect = lambda _: replace(review, terminal=bot_status.mt5_status(self.a))
+        with patch("win32gui.GetWindowText", return_value=title):
+            self.assertEqual(ac.verify_active(self.state), self.b.identity)
+            self.assertEqual(bot_status.mt5_status(self.a).identity, self.b.identity)
+        self.assertEqual(review.details, {"management_review": {"receipt": 1}})
+        self.assertEqual(self.saved.read_text(), self.original)
+        self.assertFalse((self.root / "trade-target.json").exists())
+        self.login.assert_not_called()
+        self.quit.assert_called_once()
+
+    def test_bridge_unlabelled_review_to_stopped_without_start(self):
+        import bot_status
+        import bridge
+        from signals import Journal
+        self.enterContext(patch.dict(os.environ, NONG_ZUUS_MAC="1"))
+        self.enterContext(patch.object(ac, "_proof", None))
+        self.enterContext(patch("first_run_ui.terminal_windows", return_value={self.path:11}))
+        self.enterContext(patch.object(ac.win32process, "GetWindowThreadProcessId", return_value=(1,13)))
+        title = f"{self.a.login} - {SERVER} - Hedge - Example - [GOLD,M3]"
+        self.enterContext(patch("win32gui.GetWindowText", return_value=title))
+        self.enterContext(patch("bot_status.build_opener", side_effect=OSError))
+        self.status.side_effect = bot_status.inspect_state
+        self.info.return_value.trade_allowed = False
+        self.enterContext(patch("demo_target.use_desktop_target", return_value=self.a))
+        self.enterContext(patch("mt5_screen.local_target", return_value=self.a))
+        self.enterContext(patch.multiple(bridge, STATE=self.state, DB=self.state / "alerts.sqlite3",
+                                         STOP=self.state / "mt5-worker.stop", SESSION=self.state / "desktop-session.txt"))
+        bridge.SESSION.write_text("a" * 32)
+        Journal(bridge.DB).desktop_update("a" * 32, 1, "review", dict(account_key=self.a.identity, reason="clock"))
+        with patch("bridge.threading.Thread"), patch("bridge.mt5_worker.run_desktop") as worker:
+            service = Bridge()
+            before = service.status()
+            self.assertTrue(before["needs_verification"] and before["mode"] == "review")
+            self.assertFalse(before["session_review"]["token"])
+            self.connect.assert_not_called()
+            self.assertEqual(service.handle(dict(action="verify_active")), dict(identity=self.a.identity, allowed=False))
+            checked = service.status()
+            self.assertFalse(checked["needs_verification"])
+            self.assertEqual(checked["mode"], "review")
+            service.handle(dict(action="review_session", confirmed=True, identity=checked["identity"],
+                                token=checked["session_review"]["token"]))
+            after = service.status()
+            self.assertEqual((after["mode"], after["stop_set"], after["health"]), ("stopped", True, "offline"))
+            self.assertFalse(after["session_review"] or service.serving or service.worker)
+            worker.assert_not_called()
+            self.login.assert_not_called()
+            service.close()
+
+    def test_verify_requires_stop_and_offline_receiver_before_connecting(self):
+        review = Snapshot("review", TerminalStatus(ac.VERIFY), {}, stop_set=True)
+        for state, message in ((replace(review, stop_set=False), "บอทหยุด"),
+                               (replace(review, mode="running"), "บอทหยุด"),
+                               (replace(review, mode="unknown"), "บอทหยุด"),
+                               (replace(review, health="record-only"), "ปิดตัวรับ"),
+                               (replace(review, health="unknown"), "ปิดตัวรับ"),
+                               (replace(review, terminal=TerminalStatus("เปิดกราฟ GOLD")), "เปิดกราฟ GOLD")):
+            self.status.side_effect = [state]
+            with self.subTest(state=state), self.assertRaisesRegex(ac.AccountError, message):
+                ac.verify_active(self.state)
+        with patch.object(ac, "worker_lock", side_effect=RuntimeError("busy")), self.assertRaises(RuntimeError):
+            ac.verify_active(self.state)
+        self.connect.assert_not_called()
+        self.login.assert_not_called()
+
+    def test_verify_revokes_proof_if_review_changes_mid_check(self):
+        self.enterContext(patch.object(ac, "_proof", None))
+        title = f"{self.a.login} - {SERVER} - Hedge - Example - [GOLD,M3]"
+        self.enterContext(patch("win32gui.GetWindowText", return_value=title))
+        before = Snapshot("review", TerminalStatus(ac.VERIFY), {}, stop_set=True, session="prior")
+        after = replace(before, terminal=TerminalStatus(identity=self.a.identity))
+        for changed in (replace(after, stop_set=False), replace(after, health="live"),
+                        replace(after, mode="stopped"), replace(after, session="other"),
+                        replace(after, terminal=TerminalStatus(identity=self.b.identity))):
+            self.status.side_effect = [before, changed]
+            with self.subTest(changed=changed), self.assertRaises(ac.AccountError):
+                ac.verify_active(self.state)
+            self.assertIsNone(ac._proof)
+        self.assertEqual(self.quit.call_count, 5)
+        self.login.assert_not_called()
 
     def test_thai_first_binding_must_be_verified_demo(self):
         self.enterContext(patch.object(ac, "_proof", None))

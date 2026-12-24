@@ -22,7 +22,7 @@ def payload(source):
                 "mt5-screen-trader/TradingView-test.json"}
     required.update("macos/" + name + ".py" for name in
                     ("bridge", "install", "panel", "readiness", "runtime", "setup", "setup_guide", "mac_accounts",
-                     "wine_profile", "account_table", "uninstall", "timed_demo", "distribution", "mac_service"))
+                     "wine_profile", "account_table", "uninstall", "timed_demo", "distribution", "mac_service", "session_review"))
     required.update("mt5-screen-trader/" + name + ".py" for name in
                     ("agent_demo", "mt5_accounts", "mt5_labels", "mt5_worker", "self_service", "setup_history", "entry_price", "entry_report", "panel_state", "stop_fallback"))
     if not required.issubset(names) or len(names) != len(set(names)):

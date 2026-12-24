@@ -145,25 +145,33 @@ class Journal:
             raise ValueError("Unconfirmed order belongs to a different pinned account")
         return replace(signal, lots=row["lots"])
 
+    @staticmethod
+    def end_watches(db, account_key, now, reason):
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='desktop_pending'").fetchone():
+            return
+        db.execute("""UPDATE desktop_pending SET status='skipped',note=?
+                      WHERE account_key=? AND status IN ('watching','recoverable')""", (reason, account_key))
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending_followups'").fetchone():
+            db.execute("""UPDATE pending_followups SET state='unverified',checked=?
+                          WHERE account_key=? AND state='watch'""", (now, account_key))
+
     def desktop_update(self, session, started, state, details, worker_mode="capture"):
         now = time.time()
         with closing(self.connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("INSERT OR REPLACE INTO desktop_session VALUES(1,?,?,?,?,?)",
                        (session, started, now, state, json.dumps(details)))
-            if state in ("stopped", "review", "clock-paused") and db.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='desktop_pending'").fetchone():
-                db.execute("""UPDATE desktop_pending SET status='skipped',note=?
-                              WHERE account_key=? AND status IN ('watching','recoverable')""",
-                           ("clock paused" if state == "clock-paused" else "worker stopped",
-                            details.get("account_key")))
-                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending_followups'").fetchone():
-                    db.execute("""UPDATE pending_followups SET state='unverified',checked=?
-                                  WHERE account_key=? AND state='watch'""", (now, details.get("account_key")))
+            if state in ("stopped", "review", "clock-paused"):
+                self.end_watches(db, details.get("account_key"), now,
+                                 "clock paused" if state == "clock-paused" else "worker stopped")
             if state == "clock-paused":
                 db.execute("UPDATE signals SET status='skipped',note='clock verification interrupted session',updated=? WHERE status='queued'", (now,))
             db.execute("INSERT OR REPLACE INTO worker VALUES(1,?,?)", (worker_mode, now + 30))
             db.commit()
+
+    @staticmethod
+    def heartbeat_expired(state, heartbeat):
+        return state in ("starting", "confirming", "running", "clock-paused") and not -2 <= time.time() - heartbeat < 30
 
     @staticmethod
     def desktop_status(path, session):
@@ -187,7 +195,7 @@ class Journal:
                         and not db.execute("SELECT 1 FROM signals LIMIT 1").fetchone()
                         and not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='desktop_pending'").fetchone()):
                     data["state"] = "stopped"
-        if data["state"] in ("starting","confirming","running","clock-paused") and not -2 <= time.time() - row["heartbeat"] < 30:
+        if Journal.heartbeat_expired(data["state"], row["heartbeat"]):
             data.update(state="review", reason="Worker heartbeat expired")
         return data
 

@@ -150,6 +150,129 @@ class PanelTest(unittest.TestCase):
             self.assertTrue(p.wizard.rows[3].isHidden())
             self.assertTrue(p.wizard.rows[6].isHidden())
 
+    def show_review(self, **changes):
+        p = self.p
+        p.state.update(mode="review", configured=True,
+                       session_review=dict(token="current", reason="ขาดการติดต่อกับบอท", blocked=""))
+        p.state.update(changes)
+        p.render()
+        return p
+
+    def test_review_verifies_account_then_waits_for_stopped_snapshot(self):
+        p = self.show_review(identity="", needs_verification=True, issue="ตรวจประเภทบัญชี",
+                             session_review=dict(token="", reason="", blocked="ตรวจบัญชีเดิม"))
+        self.assertIn("บัญชีเดิม", p.issue.text())
+        self.assertFalse(p.review.isEnabled() or p.start.isEnabled())
+        p.resolve.click()
+        p.send.assert_called_once_with("verify_active")
+        self.reply("verify_active", dict(identity="key", allowed=True))
+        self.assertFalse(p.review.isEnabled())
+        self.reply("status", dict(p.state, identity="key", issue="", needs_verification=False,
+                                  session_review=dict(token="current", reason="ขาดการติดต่อกับบอท", blocked="")))
+        self.assertEqual(p.issue.text(), "ขาดการติดต่อกับบอท")
+        self.assertTrue(p.review.isEnabled())
+        self.assertTrue(p.start.isHidden())
+        self.assertFalse(any(b.isEnabled() for b in (p.start, p.preview, *p.forms, p.record, p.manage,
+                                                      p.fallback, p.token, p.wizard.skip, p.demo_start)))
+        p.send.reset_mock()
+        with patch("panel.tunnel.launch") as launch, patch("panel.question", return_value=True) as ask:
+            p.review.click()
+            p.review.click()
+            message = ask.call_args.args[2]
+            for word in ("Trade", "History", "บัญชีเดิม", "บอทยังหยุดอยู่", "ขาดการติดต่อกับบอท"):
+                self.assertIn(word, message)
+            self.assertNotIn("current", message)
+            p.send.assert_called_once_with("review_session", identity="key", token="current", confirmed=True)
+            self.reply("review_session", "บันทึกแล้ว")
+            p.send.assert_called_with("status")
+            self.assertFalse(p.review.isEnabled() or p.start.isEnabled() or p.record.isEnabled())
+            self.reply("status", dict(p.state, mode="stopped", session_review=None))
+            self.assertTrue(p.review.isHidden())
+            self.assertTrue(p.start.isEnabled() and p.record.isEnabled())
+            self.assertFalse(p.manage.isChecked() or p.fallback.isChecked())
+            launch.assert_not_called()
+        self.assertEqual([c.args[0] for c in p.send.call_args_list], ["review_session", "status"])
+
+    def test_management_before_session_review_even_if_setup_incomplete(self):
+        action = dict(receipt=1, label="CANCEL")
+        p = self.show_review(management_review=action, configured=False, clock=None, progress={})
+        self.assertEqual(p.review.text(), "ตรวจผลจัดการไม้")
+        with patch("panel.question", return_value=True):
+            p.review.click()
+            p.send.assert_called_once_with("review_management", identity="key", review=action)
+            self.reply("review_management", "บันทึกแล้ว")
+            self.reply("status", dict(p.state, management_review=None))
+            self.assertEqual(p.review.text(), "ตรวจรอบก่อน")
+            self.assertFalse(p.start.isEnabled())
+            p.review.click()
+            p.send.assert_called_with("review_session", identity="key", token="current", confirmed=True)
+
+    def test_review_cancel_and_stale_dialog_never_acknowledge(self):
+        p = self.show_review()
+        with patch("panel.question", return_value=False):
+            p.review.click()
+        for change in (dict(mode="stopped"), dict(stop_set=False), dict(identity="other"),
+                       dict(health="record-only"), dict(active=True), dict(issue="ตรวจ MT5"),
+                       dict(management_review=dict(receipt=1, label="CANCEL")),
+                       dict(session_review=dict(token="new", reason="เปลี่ยนรอบ", blocked="")),
+                       dict(session_review=dict(token="current", reason="", blocked="ยังไม่ทราบผล"))):
+            with self.subTest(change=change), patch.dict(p.state):
+                def changed(*args):
+                    p.state.update(change)
+                    return True
+                with patch("panel.question", side_effect=changed) as ask:
+                    p.review.click()
+                    ask.assert_called_once()
+                p.send.assert_not_called()
+
+    def test_blocked_review_cannot_start_setup_or_acknowledge(self):
+        p = self.show_review(session_review=dict(token="", reason="ขาดการติดต่อ", blocked="ตรวจบัญชีเดิมใน MT5"))
+        self.assertIn("ตรวจบัญชีเดิม", p.issue.text())
+        self.assertIn("ขาดการติดต่อ", p.results.text())
+        self.assertFalse(p.review.isEnabled())
+        for changes in (dict(session_review=None), dict(stop_set=False), dict(health="record-only"),
+                        dict(identity=""), dict(needs_verification=True, issue="ตรวจบัญชี", active=True)):
+            with self.subTest(changes=changes), patch.dict(p.state), patch("panel.tunnel.launch") as launch:
+                self.show_review(**changes)
+                self.assertFalse(p.start.isEnabled() or p.review.isEnabled())
+                if not p.safe_idle():
+                    self.assertFalse(p.bind.isEnabled())
+                    p.bind_demo()
+                p.begin_session(True)
+                p.begin_session(False)
+                p.rehearse()
+                p.review_previous()
+                launch.assert_not_called()
+                p.send.assert_not_called()
+
+    def test_stale_start_and_link_are_blocked_when_review_appears(self):
+        p = self.p
+        p.state.update(configured=True)
+        p.render()
+        self.assertTrue(p.start.isEnabled() and p.preview.isEnabled() and p.record.isEnabled())
+        p.state.update(mode="review")
+        with patch("panel.tunnel.launch") as launch:
+            p.start.click()
+            p.record.click()
+            p.preview.click()
+            launch.assert_not_called()
+        p.send.assert_not_called()
+        p.phase, p.intent = "linking", "key"
+        self.reply("link", True)
+        p.send.assert_called_once_with("stop")
+
+    def test_unconfirmed_receipt_keeps_review_and_never_retries(self):
+        p = self.show_review()
+        with patch("panel.question", return_value=True):
+            p.review.click()
+        self.reply("review_session", error="MT5 ยังยืนยันผลไม่ได้")
+        self.assertEqual(p.note.text(), "MT5 ยังยืนยันผลไม่ได้")
+        self.reply("status", dict(p.state))
+        p.tick()
+        self.assertTrue(p.review.isEnabled())
+        self.assertFalse(p.start.isEnabled() or p.record.isEnabled() or p.preview.isEnabled())
+        self.assertEqual([c.args[0] for c in p.send.call_args_list], ["review_session", "status"])
+
     def test_demo_preview_and_start_gates(self):
         p = self.p
         p.state.update(configured=True, real=True)
@@ -333,11 +456,12 @@ class PanelTest(unittest.TestCase):
         table.loaded(dict(request=table.serial, result=dict(identity="key", rows=rows, complete=True, opened=True)))
         return table
 
-    def reply(self, action, result):
+    def reply(self, action, result=None, *, error=None):
         import json
         self.p.proc = Mock()
         self.p.proc.canReadLine.side_effect = [True, False]
-        self.p.proc.readLine.return_value = json.dumps(dict(action=action, result=result)).encode()
+        reply = dict(error=error) if error else dict(result=result)
+        self.p.proc.readLine.return_value = json.dumps(dict(action=action, **reply)).encode()
         self.p.read()
 
     def test_default_filter_search_collision_refresh_and_cancel(self):

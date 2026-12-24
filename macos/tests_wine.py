@@ -42,7 +42,8 @@ def main():
         for path in Path("mt5-screen-trader").glob("test_*.py"):
             if path.stem != "test_first_run_button":
                 tests.addTests(portable(unittest.defaultTestLoader.loadTestsFromName(path.stem)))
-        tests.addTests(unittest.defaultTestLoader.loadTestsFromNames(["test_bridge", "test_mac_accounts", "test_guided_mac"]))
+        tests.addTests(unittest.defaultTestLoader.loadTestsFromNames(
+            ["test_bridge", "test_mac_accounts", "test_guided_mac", "test_session_review"]))
         result = unittest.TextTestRunner().run(tests)
         return int(not result.wasSuccessful())
 
