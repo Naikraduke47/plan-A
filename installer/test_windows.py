@@ -145,14 +145,16 @@ $timer.Start()
         root.update()
         s = Snapshot("stopped", TerminalStatus("", "DEMO", False, "a"*64),
                      {"บัญชีที่ตั้งไว้": (1,"")}, stop_set=True)
-        parent = Obj(root=root, s=s, management=tk.BooleanVar(root), update_text=tk.StringVar(root),
-                     pool=Mock(), release=None, next_state=0, last_read=1)
+        parent = Obj(root=root, s=s, management=tk.BooleanVar(root), fallback=tk.BooleanVar(root, value=False),
+                     update_text=tk.StringVar(root), pool=Mock(), release=None, next_state=0, last_read=1)
         parent.pool.submit.side_effect = lambda *args: Future()
         self.enterContext(patch.object(setup_panel,"STATE",self.base/"receiver"))
         self.enterContext(patch.object(tk.Toplevel,"grab_set"))
         p = setup_panel.SetupPanel(parent, "guide")
         p.window.attributes("-alpha", 0)
         root.update()
+        self.assertFalse(parent.fallback.get())
+        self.assertEqual(str(p.fallback["variable"]), str(parent.fallback))
         self.assertEqual(len(p.hosts),7)
         g = p.guide
         for key in p.hosts:
