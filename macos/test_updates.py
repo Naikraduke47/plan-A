@@ -375,3 +375,38 @@ class DistributionTest(unittest.TestCase):
         with patch("builtins.input",return_value=""),patch("uninstall.uninstall") as remove:
             uninstall.main()
             remove.assert_not_called()
+
+    def test_update_rechecks_receiver_before_switch_and_preserves_review(self):
+        old, _ = install.deploy(self.src)
+        launcher = self.d.icon_files()[1]
+        before = launcher.read_bytes()
+        state = self.home / "profile" / "receiver"
+        state.mkdir(parents=True)
+        files = {"desktop-session.txt": b"a" * 32, "mt5-worker.stop": b"stop",
+                 "alerts.sqlite3": b"pending review"}
+        for name, data in files.items():
+            (state / name).write_bytes(data)
+        asset = updates.update_kit.Update("99.0.0", "Mac", None, None)
+        (self.src / "macos/VERSION").write_text(asset.version)
+        commits = []
+
+        def prepare(update, target, platform, current):
+            self.d.copy_payload(self.src, target)
+
+        def handover(command, root, activate):
+            activate(lambda: commits.append(root))
+
+        with (patch.object(updates.update_kit, "prepare", side_effect=prepare),
+              patch.object(updates.update_kit, "handover", side_effect=handover),
+              patch.object(install, "check_loopback_port", side_effect=[None, None, OSError("busy")]) as port):
+            with self.assertRaises(OSError):
+                updates.install_update(asset)
+            self.assertEqual([c.args[0] for c in port.call_args_list], [8765, 4040, 8765])
+            self.assertEqual(launcher.read_bytes(), before)
+            self.assertFalse(commits)
+            port.side_effect = None
+            updates.install_update(asset)
+        new, = commits
+        self.assertNotEqual(old, new)
+        self.assertIn(str(new), launcher.read_text())
+        self.assertEqual({f.name: f.read_bytes() for f in state.iterdir()}, files)

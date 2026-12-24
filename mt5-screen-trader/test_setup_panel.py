@@ -33,7 +33,7 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(controls[1:], ("ตรวจสอบบัญชี MT5","account","เปิด MT5","open_mt5"))
 
     def test_check_account_requests_only_a_panel_refresh(self):
-        panel = Obj(pending=None, parent=Obj(last_read=5,next_state=12), status=Obj(set=lambda text: None))
+        panel = Obj(pending=None, parent=Obj(s=self.s,last_read=5,next_state=12), status=Obj(set=lambda text: None))
         setup.SetupPanel.start(panel,"account")
         self.assertEqual((panel.check_after,panel.parent.next_state), (5,0))
         self.run.assert_not_called()
@@ -87,6 +87,39 @@ class SetupTests(unittest.TestCase):
         self.s.mode, self.s.stop_set = "stopped",False
         self.task("receive")
         self.run.assert_not_called()
+
+    def test_signed_update_preserves_pending_review_and_checks_current_state(self):
+        release = setup.update_kit.Update("99.0.0", "Windows", None, None)
+        install = self.enterContext(patch.object(setup.windows_update, "install"))
+        legacy = self.enterContext(patch.object(setup, "download"))
+        pending = {"management_review": {"label": "pending"}}
+        for mode, details in (("review", {}), ("stopped", pending), ("review", pending)):
+            self.s.mode, self.s.details = mode, details.copy()
+            self.assertIs(setup.task("download", "", release), True)
+            install.assert_called_once_with(release, self.root)
+            install.reset_mock()
+            self.assertEqual((self.s.mode, self.s.details), (mode, details))
+            setup.task("download", "", Obj(version="99.0.0"))
+        legacy.assert_not_called()
+        for mode, health, stop in (("running", "offline", True), ("unknown", "offline", True),
+                                   ("review", "offline", False), ("review", "record-only", True),
+                                   ("stopped", "offline", False), ("review", "live", True)):
+            self.s.mode, self.s.health, self.s.stop_set = mode, health, stop
+            self.assertIsNot(setup.task("download", "", release), True)
+        install.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_review_update_rechecks_after_confirmation(self):
+        self.s.mode = "review"
+        parent = Obj(s=self.s, release=setup.update_kit.Update("99.0.0", "Windows", None, None), pool=Mock())
+        panel = Obj(pending=None, parent=parent, status=Mock(), window=Mock(), test_id="", test_since=0)
+        def change(*args, **kwargs):
+            self.s.health = "record-only"
+            return True
+        with patch.object(setup.messagebox, "askokcancel", side_effect=change) as confirm:
+            setup.SetupPanel.start(panel, "download")
+            self.assertIn("รอตรวจ", confirm.call_args.args[1])
+            parent.pool.submit.assert_not_called()
 
     def test_copy_stream_urls_requires_verified_base(self):
         self.s.health = "record-only"

@@ -212,6 +212,81 @@ $timer.Start()
             restarted.listen(1)
             self.assertEqual(listening(addr[1]), b"True")
 
+    def test_review_opens_only_update_and_clicks_signed_release(self):
+        import desktop_panel as ui
+        from dataclasses import replace
+        root = tk.Tk()
+        self.addCleanup(root.destroy)
+        root.withdraw()
+        self.enterContext(patch.object(setup_panel, "STATE", self.base/"receiver"))
+        self.enterContext(patch.object(tk.Toplevel, "grab_set"))
+        parent = object.__new__(ui.Panel)
+        parent.root, parent.tasks, parent.setup_window = root, {}, None
+        parent.awaiting, parent.render = False, Mock()
+        parent.management, parent.fallback = tk.BooleanVar(root), tk.BooleanVar(root)
+        parent.update_text, parent.pool, parent.release = tk.StringVar(root), Mock(), None
+        parent.pool.submit.return_value = Future()
+        parent.s = Snapshot("review", TerminalStatus("ตรวจบัญชี"), {}, stop_set=True)
+        parent.setup("account")
+        self.assertIsNone(parent.setup_window)
+        parent.setup("update")
+        p = parent.setup_window
+        self.assertEqual(p.tabs.select(), str(p.hosts["update"]))
+        for name, host in p.hosts.items():
+            if name != "update":
+                self.assertEqual(str(p.tabs.tab(host, "state")), "disabled")
+        self.assertEqual(str(p.repair["state"]), "disabled")
+        self.assertEqual(str(p.upgrade["state"]), "disabled")
+        parent.release = setup_panel.update_kit.Update("99.0.0", "Windows", None, None)
+        parent.s = replace(parent.s, stop_set=False)
+        p.refresh()
+        self.assertEqual(str(p.upgrade["state"]), "disabled")
+        parent.s = replace(parent.s, stop_set=True)
+        p.refresh()
+        self.assertEqual(str(p.upgrade["state"]), "normal")
+        with patch.object(setup_panel.messagebox, "askokcancel", return_value=True):
+            p.upgrade.invoke()
+            p.upgrade.invoke()
+        parent.pool.submit.assert_called_once_with(setup_panel.task, "download", p.test_id,
+                                                   parent.release, p.test_since, expected=None)
+        self.assertEqual(parent.s.mode, "review")
+        p.pending = None
+        p.close()
+
+    def test_review_update_locks_worker_and_rechecks_before_switch(self):
+        import windows_update as updater
+        from mt5_worker import worker_lock
+        from dataclasses import replace
+        state = self.base / "receiver"
+        state.mkdir()
+        session = state / "desktop-session.txt"
+        session.write_text("a" * 32)
+        current = Snapshot("review", TerminalStatus(), {}, stop_set=True)
+        self.enterContext(patch.object(updater, "setup_lock"))
+        inspect = self.enterContext(patch("bot_status.inspect_state", return_value=current))
+        ports = self.enterContext(patch.object(updater.update_kit, "idle_ports"))
+        switch = self.enterContext(patch.object(updater, "switch"))
+        def prepare(asset, root, platform, version):
+            root.mkdir()
+            shutil.copy(build.SOURCE / "requirements-windows.txt", root)
+        self.enterContext(patch.object(updater.update_kit, "prepare", side_effect=prepare))
+        self.enterContext(patch.object(updater.update_kit, "handover",
+                                       side_effect=lambda command, root, activate: activate(Mock())))
+        asset = updater.update_kit.Update("99.0.0", "Windows", None, None)
+        with worker_lock(state), self.assertRaises(RuntimeError):
+            updater.install(asset, state)
+        inspect.assert_not_called()
+        inspect.side_effect = [current, replace(current, health="record-only")]
+        with self.assertRaises(RuntimeError):
+            updater.install(asset, state)
+        switch.assert_not_called()
+        inspect.side_effect = None
+        ports.reset_mock()
+        updater.install(asset, state)
+        self.assertEqual(ports.call_count, 2)
+        switch.assert_called_once()
+        self.assertEqual(session.read_text(), "a" * 32)
+
     def test_update_switch_and_rollback(self):
         import windows_update as updater
         from win32com.client import Dispatch
@@ -247,8 +322,8 @@ $timer.Start()
             self.assertEqual(Path(saved.GetWorkingDirectory()), root)
             self.assertEqual(saved.GetArguments(), f'-B "{root / "bot_status.py"}"')
             self.assertEqual(Path(saved.GetPath(0)[0]), exe)
-        for mode,health in [("running","demo"),("review","offline"),("stopped","record-only")]:
-            self.assertFalse(updater.idle(Obj(mode=mode,health=health,details={})))
+        for mode,health,stop in [("running","demo",True),("review","offline",False),("stopped","record-only",True)]:
+            self.assertFalse(updater.idle(Snapshot(mode, TerminalStatus(), {}, health=health, stop_set=stop)))
 
     def test_zip_install_reinstall_and_both_removal_paths(self):
         # Replace dialogs, dependencies, worker status, Desktop, registry path and launch only

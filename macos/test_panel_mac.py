@@ -287,21 +287,103 @@ class PanelTest(unittest.TestCase):
     def test_update_while_running_or_receiving_is_blocked(self):
         from update_kit import Update
         p = self.p
-        p.update_result("available",Update("90.0.0","Mac",None,None))
-        self.assertEqual(p.download.text(),"อัปเดตและเปิดใหม่")
+        p.update_result("available", Update("90.0.0", "Mac", None, None))
         with patch("panel.question", return_value=False) as ask:
-            for mode,health in (("running","demo"),("stopped","record-only"),("review","offline")):
-                p.state.update(mode=mode,health=health)
-                p.render()
-                self.assertFalse(p.download.isEnabled())
-                p.download_update()
-                ask.assert_not_called()
-            p.state.update(mode="stopped",health="offline")
+            for changes in (dict(mode="running", health="demo"), dict(mode="running"), dict(mode="unknown"),
+                            dict(mode="stopped", health="record-only"), dict(health="record-only"),
+                            dict(health="unknown"), dict(stop_set=False), dict(active=True),
+                            dict(challenge="pending"), dict(connected=True)):
+                with self.subTest(changes=changes), patch.dict(p.state):
+                    self.show_review(**changes)
+                    self.assertFalse(p.download.isEnabled())
+                    self.assertIn("ngrok", p.update_hint.text())
+                    p.download_update()
+                    ask.assert_not_called()
             p.render()
             self.assertTrue(p.download.isEnabled())
+            self.assertTrue(p.update_hint.isHidden())
             p.download_update()
             ask.assert_called_once()
+            self.assertNotIn("ตรวจรายการค้าง", ask.call_args.args[2])
             self.assertFalse(p.installing)
+
+    def test_check_and_install_update_during_review_preserves_pending_checks(self):
+        from copy import deepcopy
+        from update_kit import Update
+        release = Update("90.0.0", "Mac", None, None)
+        p = self.show_review(identity="", needs_verification=True, issue="ตรวจประเภทบัญชี",
+                             session_review=dict(token="", reason="", blocked="ตรวจบัญชีเดิม"))
+        p.tabs.setCurrentWidget(p.update_page)
+        before = deepcopy(p.state)
+        with (patch("panel.threading.Thread") as thread, patch("panel.updates.check", return_value=("available", release)),
+              patch("panel.question", return_value=True) as ask, patch("panel.updates.install_update") as install,
+              patch("panel.QApplication.quit") as quit_app, patch("panel.tunnel.launch") as launch):
+            self.assertTrue(p.download.isHidden())
+            p.check.click()
+            thread.return_value.start.assert_called_once()
+            thread.call_args.kwargs["target"]()
+            self.assertFalse(p.download.isHidden())
+            self.assertTrue(p.download.isEnabled())
+            self.assertEqual(p.download.text(), "อัปเดตและเปิดใหม่")
+            self.assertFalse(p.update_hint.isHidden())
+            self.assertIn("MT5 จะยังอยู่", p.update_hint.text())
+            self.assertFalse(p.start.isEnabled() or p.record.isEnabled() or p.review.isEnabled())
+            p.download.click()
+            p.download.click()
+            ask.assert_called_once()
+            self.assertIn("ยังต้องตรวจรายการค้างใน MT5", ask.call_args.args[2])
+            self.assertTrue(p.installing)
+            self.assertEqual(thread.return_value.start.call_count, 2)
+            thread.call_args.kwargs["target"]()
+            install.assert_called_once_with(release)
+            quit_app.assert_called_once()
+            launch.assert_not_called()
+        self.assertEqual(p.state, before)
+        p.send.assert_not_called()
+
+    def test_pending_management_update_cancel_and_recheck_before_install(self):
+        from update_kit import Update
+        p = self.show_review(mode="stopped", session_review=None, management_review=dict(receipt=1, label="CANCEL"))
+        p.update_result("available", Update("90.0.0", "Mac", None, None))
+
+        def receiver_started(*args):
+            p.state["health"] = "record-only"
+            return True
+
+        with patch("panel.threading.Thread") as thread:
+            with patch("panel.question", return_value=False) as ask:
+                p.download.click()
+                ask.assert_called_once()
+                self.assertIn("ยังต้องตรวจรายการค้างใน MT5", ask.call_args.args[2])
+            for phase, agent in (("reviewing", None), ("idle", Mock())):
+                with patch.object(p, "phase", phase), patch.object(p, "agent", agent):
+                    p.render()
+                    self.assertFalse(p.download.isEnabled())
+            p.render()
+            self.assertTrue(p.download.isEnabled())
+            with patch("panel.question", side_effect=receiver_started) as ask:
+                p.download.click()
+                ask.assert_called_once()
+            thread.assert_not_called()
+        self.assertFalse(p.installing)
+        self.assertEqual(p.state["management_review"], dict(receipt=1, label="CANCEL"))
+        p.send.assert_not_called()
+
+    def test_review_blocks_legacy_disk_installer_even_after_download(self):
+        from updates import Asset
+        p = self.p
+        p.update_result("available", Asset("90.0.0", "test.dmg", "", 1, ""))
+        self.assertTrue(p.download.isEnabled())
+        self.show_review()
+        self.assertFalse(p.download.isEnabled())
+        self.assertIn("ดิสก์", p.update_hint.text())
+        with (patch("panel.threading.Thread") as thread, patch("panel.question") as ask,
+              patch("panel.QDesktopServices.openUrl") as open_url):
+            p.download_update()
+            p.download_result("test.dmg")
+            thread.assert_not_called()
+            ask.assert_not_called()
+            open_url.assert_not_called()
 
     def test_v2_tabs_and_account_control(self):
         p = self.p

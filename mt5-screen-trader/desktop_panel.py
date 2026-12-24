@@ -12,6 +12,7 @@ import win32api
 import win32con as wc
 import win32event
 import win32gui
+import windows_update
 
 from bot_status import Snapshot, TerminalStatus, clock_status, inspect_state, summary
 from panel_state import VERSION, chart_notice, check_version, connection, control, counts, help_text, last_order, run_control
@@ -537,9 +538,12 @@ class Panel:
         if self.setup_window and self.setup_window.window.winfo_exists():
             self.setup_window.window.lift()
             return
-        if (not self.s or self.awaiting or {"Start", "Stop"}.intersection(self.tasks)
-                or self.s.mode != "stopped" or self.s.health not in ("offline","record-only")):
-            self.notice = "กรุณาหยุดบอทก่อนเปิดตั้งค่า"
+        stopped = self.s and self.s.mode == "stopped" and self.s.health in ("offline", "record-only")
+        review = self.s and self.s.mode == "review" and windows_update.idle(self.s)
+        if (self.awaiting or {"Start", "Stop", "Review"}.intersection(self.tasks)
+                or not (stopped or (review and page == "update"))):
+            self.notice = ("ระหว่างรอตรวจประวัติ MT5 ให้เลือก “อัปเดต” บนหน้าหลัก" if review and page != "update"
+                           else "กรุณารอให้งานเสร็จและหยุดบอทก่อนเปิดตั้งค่า")
             self.render()
             return
         self.notice = ""

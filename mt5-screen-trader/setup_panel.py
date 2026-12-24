@@ -64,8 +64,22 @@ def account_controls(snapshot):
             "ตรวจสอบบัญชี MT5", "account", "เปิด MT5", "open_mt5")
 
 
+def can_download(s, release):
+    return bool(release and windows_update.idle(s)
+                and (isinstance(release, update_kit.Update) or not windows_update.reviewing(s)))
+
+
 def task(action, test_id, release, since=0, *, expected=None):
     s = inspect_state(STATE)
+    if action == "download":
+        if not can_download(s, release):
+            return "ตรวจรุ่นใหม่ หยุดบอทและปิดตัวรับก่อนอัปเดต"
+        if isinstance(release, update_kit.Update):
+            windows_update.install(release, STATE)
+            return True
+        file = download(release, STATE.parent / "Updates" / release.version)
+        os.startfile(file.parent)
+        return "ตรวจ SHA-256 ผ่านแล้ว ปิดแอปก่อนเปิดตัวติดตั้งด้วยตนเอง"
     if s.mode != "stopped" or not s.stop_set or s.health not in ("offline","record-only"):
         return "ตรวจสถานะไม่ได้ กรุณาหยุดบอทก่อน"
     if action == "stop" and s.health == "record-only":
@@ -119,13 +133,6 @@ def task(action, test_id, release, since=0, *, expected=None):
         extra = ["-ExistingWebhook"] if (STATE / "webhook-url.txt").exists() else []
         run_script("start-receiver.ps1","-RecordOnly",*extra)
         return "เปิดรับแบบบันทึกเท่านั้น คัดลอก URL และข้อความ TEST ทีละรายการ"
-    if action == "download" and release:
-        if isinstance(release, update_kit.Update):
-            windows_update.install(release, STATE)
-            return True
-        file = download(release, STATE.parent / "Updates" / release.version)
-        os.startfile(file.parent)
-        return "ตรวจ SHA-256 ผ่านแล้ว ปิดแอปก่อนเปิดตัวติดตั้งด้วยตนเอง"
     return "ตรวจสถานะตัวรับหรือรุ่นที่เผยแพร่อีกครั้ง"
 
 
@@ -270,6 +277,7 @@ class SetupPanel:
     def __init__(self, parent, initial="account"):
         self.parent = parent
         self.pending = None
+        self.update_only = False
         self.key = None
         self.api_identity = self.check_identity = ""
         self.api_check = None
@@ -359,8 +367,8 @@ class SetupPanel:
         note("", parent.update_text)
         button("ตรวจรุ่นใหม่จาก GitHub","update")
         self.upgrade = button("อัปเดตและเปิดใหม่","download")
-        note("หยุดบอทและปิดตัวรับก่อนอัปเดต บัญชี การตั้งค่า และประวัติจะอยู่ครบ")
-        button("ตรวจและซ่อมส่วนประกอบ","repair")
+        note("หยุดบอท ปิดตัวรับและ ngrok ก่อนอัปเดต บัญชี การตั้งค่า ประวัติ และรายการที่รอตรวจใน MT5 จะอยู่ครบ")
+        self.repair = button("ตรวจและซ่อมส่วนประกอบ","repair")
         note("หากแอปเปิดไม่ได้ ให้ปิดโปรแกรมแล้วเปิด ติดตั้ง Windows.cmd จาก ZIP ที่แตกครบชุด หรือตัวติดตั้ง EXE อีกครั้ง")
         tk.Button(w,text="กลับหน้าหลัก",command=self.close,relief="flat",bg=INK,fg="white").pack(side="bottom",fill="x")
         tk.Label(w,textvariable=self.status,wraplength=width-24,bg="white",fg=INK,
@@ -383,20 +391,20 @@ class SetupPanel:
         self.test_since = time.time()
 
     def start(self, key):
-        if self.pending:
+        if self.pending or (self.parent.s.mode == "review" and key not in ("update", "download")):
             return
         self.check_after = None
         if key == "download":
             asset = self.parent.release
-            if not asset or not windows_update.idle(self.parent.s):
+            if not can_download(self.parent.s, asset):
                 self.status.set("ตรวจรุ่นใหม่ หยุดบอทและปิดตัวรับก่อนอัปเดต")
                 return
             if isinstance(asset, update_kit.Update):
                 if not messagebox.askokcancel("อัปเดต NONG ZUUS",
-                        f"ติดตั้งรุ่น {asset.version} และเปิดแอปใหม่หรือไม่?\nเก็บการตั้งค่าและประวัติเดิม บอทจะหยุดอยู่",
+                        f"ติดตั้งรุ่น {asset.version} และเปิดแอปใหม่หรือไม่?\nเก็บการตั้งค่า ประวัติ และรายการที่รอตรวจใน MT5 ไว้ บอทจะหยุดอยู่",
                         parent=self.window, default="cancel"):
                     return
-                if self.parent.release != asset or not windows_update.idle(self.parent.s):
+                if self.parent.release != asset or not can_download(self.parent.s, asset):
                     return
         if key == "account":
             self.status.set("กำลังตรวจสอบบัญชี MT5…")
@@ -455,9 +463,17 @@ class SetupPanel:
     def refresh(self):
         s = self.parent.s
         release = getattr(self.parent, "release", None)
+        if s.mode == "review" and not self.update_only:
+            self.update_only = True
+            self.guide.show("update")
+            for name, host in self.hosts.items():
+                if name != "update":
+                    self.tabs.tab(host, state="disabled")
+            self.repair.configure(state="disabled")
+            self.status.set("อัปเดตได้เมื่อหยุดบอท ปิดตัวรับและ ngrok แล้ว รายการใน MT5 ยังรอตรวจหลังเปิดใหม่")
         self.upgrade.configure(
             text="ดาวน์โหลดตัวติดตั้ง" if release and not isinstance(release, update_kit.Update) else "อัปเดตและเปิดใหม่",
-            state="normal" if release and not self.pending and windows_update.idle(s) else "disabled")
+            state="normal" if not self.pending and can_download(s, release) else "disabled")
         if self.guide.sync(s):
             return
         identity = s.terminal.identity if (s.mode == "stopped" and s.stop_set and
@@ -512,7 +528,7 @@ class SetupPanel:
                     "switch":"ยืนยันการสลับไม่ได้ ตรวจบัญชีใน MT5 และรีเฟรชก่อนเริ่ม",
                     "receive":"เชื่อมต่อไม่ผ่าน ตรวจ ngrok และ URL เดิม แล้วปิดตัวรับทดสอบ",
                     "repair":"ซ่อมไม่สำเร็จ ให้ปิดแอปแล้วรันตัวติดตั้งอีกครั้ง",
-                    "download":"อัปเดตไม่สำเร็จ ยังใช้รุ่นเดิมอยู่ ตรวจเครือข่าย ตัวรับ และพื้นที่ว่าง"}.get(
+                    "download":"อัปเดตไม่สำเร็จ ยังใช้รุ่นเดิมอยู่ ตรวจว่าหยุดบอท ปิดตัวรับและ ngrok แล้ว ตรวจเครือข่ายและพื้นที่ว่าง"}.get(
                     self.key,"ทำรายการไม่สำเร็จ ตรวจสถานะแล้วลองอีกครั้ง"))
             else:
                 result = future.result()
@@ -544,7 +560,7 @@ class SetupPanel:
 
     def close(self):
         if not self.pending:
-            if self.parent.s.health == "record-only":
+            if not self.update_only and self.parent.s.health == "record-only":
                 if messagebox.askyesno("ตัวรับทดสอบยังเปิดอยู่",
                         "ปิดตัวรับทดสอบก่อนกลับหน้าหลักหรือไม่? ลบ Alert ทดสอบใน TradingView ด้วย",
                         parent=self.window, default="yes"):

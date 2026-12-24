@@ -13,8 +13,12 @@ UNINSTALL = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\NongZuus"
 
 
 def idle(snapshot):
-    return (snapshot.mode == "stopped" and snapshot.health == "offline"
-            and not (snapshot.details or {}).get("management_review"))
+    return (snapshot.mode in ("stopped", "review") and snapshot.health == "offline"
+            and snapshot.stop_set)
+
+
+def reviewing(snapshot):
+    return snapshot.mode == "review" or bool(snapshot.details.get("management_review"))
 
 
 @contextmanager
@@ -106,12 +110,14 @@ def install(asset, state):
     import pythoncom
     from win32com.shell import shell, shellcon
     from bot_status import inspect_state
+    from mt5_worker import worker_lock
     def guard():
         if not idle(inspect_state(state)):
             raise RuntimeError("bot or receiver busy")
         update_kit.idle_ports()
 
-    with setup_lock():
+    # A stopped session can still have a worker reconciling an earlier order.
+    with setup_lock(), worker_lock(state):
         guard()
         base = state.parent/"versions"
         base.mkdir(exist_ok=True)

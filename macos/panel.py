@@ -179,7 +179,7 @@ class Panel(QWidget):
             QPushButton:pressed { background:#d3efea; }
             QPushButton:disabled { color:#7d8d96; background:#e9eef1; border-color:#e9eef1; }
             QPushButton#start:enabled, QPushButton#review:enabled, QPushButton#bind:enabled, QPushButton#record:enabled,
-            QPushButton#check:enabled, QPushButton#resolve:enabled { background:#086d60; color:white; border-color:#086d60; font-weight:600; }
+            QPushButton#check:enabled, QPushButton#download:enabled, QPushButton#resolve:enabled { background:#086d60; color:white; border-color:#086d60; font-weight:600; }
             QPushButton#stop:enabled, QPushButton#end_test:enabled { background:#aa382e; color:white; }
             QPushButton#link, QPushButton#guide, QPushButton#history, QPushButton#inspect_button {
                 color:#326174; background:transparent; border:none; padding:5px 7px; font-size:13px; }
@@ -367,6 +367,8 @@ class Panel(QWidget):
         buttons(version, ("check", "ตรวจรุ่นใหม่", self.check_updates),
                 ("download", "ดาวน์โหลด", self.download_update),
                 ("releases", "ดูรุ่นที่เผยแพร่", lambda: QDesktopServices.openUrl(QUrl(updates.PAGE))))
+        self.update_hint = label("", "color:#516b79;")
+        version.addWidget(self.update_hint)
         heading(version, "รายละเอียดระบบ")
         version.addWidget(self.info)
         version.addWidget(label("แสดงเฉพาะรุ่น Mac ที่เผยแพร่บน GitHub", "font-size:13px; color:#516b79;"))
@@ -452,19 +454,22 @@ class Panel(QWidget):
         self.render()
 
     def safe_update(self):
-        s = self.state
-        return (self.phase == "idle" and s.get("health") == "offline" and s.get("mode") == "stopped"
-                and not review_required(s))
+        # An app update leaves pending reviews intact. Only the signed in-app
+        # installer can run during review, never the legacy disk installer.
+        return (self.safe_idle() and self.agent is None and not self.state.get("connected")
+                and (not review_required(self.state) or isinstance(self.available_release, updates.update_kit.Update)))
 
     def download_update(self):
         if not self.available_release or self.updating or not self.safe_update():
             return
         asset = self.available_release
         if isinstance(asset, updates.update_kit.Update):
-            if not question(self, "อัปเดต NONG ZUUS",
-                            f"ติดตั้งรุ่น {asset.version} และเปิดแอปใหม่หรือไม่?\nเก็บการตั้งค่าและประวัติเดิม บอทจะหยุดอยู่"):
+            message = f"ติดตั้งรุ่น {asset.version} และเปิดแอปใหม่หรือไม่?\nเก็บการตั้งค่าและประวัติเดิม บอทจะหยุดอยู่"
+            if review_required(self.state):
+                message += "\nหลังเปิดใหม่ ยังต้องตรวจรายการค้างใน MT5 ก่อนเริ่มบอท"
+            if not question(self, "อัปเดต NONG ZUUS", message):
                 return
-            if not self.safe_update():
+            if self.available_release != asset or self.updating or not self.safe_update():
                 return
             self.installing = True
             self.setEnabled(False)
@@ -491,12 +496,12 @@ class Panel(QWidget):
             return
         self.render()
         if not path:
-            self.release_status.setText("อัปเดตไม่สำเร็จ ยังใช้รุ่นเดิมอยู่ ตรวจเครือข่าย พื้นที่ว่าง และตัวรับก่อนลองใหม่")
+            self.release_status.setText("อัปเดตไม่สำเร็จ ยังใช้รุ่นเดิมอยู่ ปิดตัวรับและ ngrok แล้วตรวจเครือข่ายและพื้นที่ว่างก่อนลองใหม่")
             return
         self.release_status.setText("ตรวจไฟล์แล้ว • บันทึกใน Downloads/NONG ZUUS")
-        if self.phase == "idle" and self.state.get("health") == "offline" and question(
+        if self.safe_update() and question(
                 self, "อัปเดต NONG ZUUS", f"ออกจากแอปแล้วเปิดดิสก์ติดตั้งรุ่น {self.available_release.version} หรือไม่?"):
-            if self.phase == "idle" and self.state.get("health") == "offline":
+            if self.safe_update():
                 if QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
                     self.close()
 
@@ -809,7 +814,18 @@ class Panel(QWidget):
                          else "กดตรวจสอบบัญชี MT5 เพื่อดูสิทธิ์จัดการผ่าน API")
         self.chrome.setEnabled(True)
         self.check.setEnabled(not self.updating)
-        self.download.setEnabled(bool(self.safe_update() and not self.updating and self.available_release))
+        can_update = self.safe_update()
+        self.download.setEnabled(bool(can_update and not self.updating and self.available_release))
+        hint = ""
+        if self.available_release and not self.updating:
+            if review and not isinstance(self.available_release, updates.update_kit.Update):
+                hint = "ตรวจรายการค้างใน MT5 ให้ครบก่อนใช้ตัวติดตั้งแบบดิสก์"
+            elif not can_update:
+                hint = "รอให้งานปัจจุบันเสร็จ หยุดบอท และปิดตัวรับกับ ngrok ก่อนอัปเดต"
+            elif review:
+                hint = "อัปเดตได้ทันที รายการที่รอตรวจใน MT5 จะยังอยู่หลังเปิดแอปใหม่"
+        self.update_hint.setText(hint)
+        self.update_hint.setVisible(bool(hint))
         self.releases.setEnabled(True)
         recording = self.phase == "record" and bool(self.test_id) and not review
         retrying = bool(s.get("retrying"))
